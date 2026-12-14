@@ -1,0 +1,1 @@
+window.TAXI_CONFIG={url:'demo',key:'demo',brand:'춘천콜밴용달'};
