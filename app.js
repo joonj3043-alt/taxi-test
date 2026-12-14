@@ -9,6 +9,7 @@ let mode = "now";
 let driver = false;
 let admin = false;
 let loading = false;
+let deciding = false;
 let session = null;
 let selectedService = "airport";
 
@@ -67,6 +68,7 @@ function toast(message) {
 }
 
 function serviceName(k) {
+  if (k === "general") return "일반 예약";
   return serviceInfo[k]?.[0] || k;
 }
 
@@ -335,6 +337,7 @@ async function view() {
 }
 
 async function toggleView() {
+  if (deciding || loading) return;
   driver = !driver;
   await view();
 }
@@ -345,6 +348,10 @@ async function memberLogin() {
 }
 
 async function logout() {
+  if (deciding || loading) {
+    return toast("처리가 완료될 때까지 기다려 주세요.");
+  }
+
   if (db) {
     const { error } = await db.auth.signOut({
       scope: "local"
@@ -427,23 +434,98 @@ function card(r) {
     r.status === "대기" &&
     Date.parse(r.deadline) <= Date.now();
 
+  const active =
+    r.status === "대기" && !expired;
+
+  const status =
+    expired ? "응답 기한 경과" : r.status;
+
+  const remaining = Math.max(
+    0,
+    Math.ceil(
+      (Date.parse(r.deadline) - Date.now()) / 1000
+    )
+  );
+
+  const minutes = Math.floor(remaining / 60);
+  const seconds = remaining % 60;
+
+  const validId =
+    /^[0-9a-f-]{36}$/i.test(r.id);
+
+  const actions = active && validId ? `
+    <p style="color:#dc2626;font-weight:bold">
+      남은 응답 시간:
+      ${minutes}분 ${seconds}초
+    </p>
+
+    <div style="
+      display:flex;
+      gap:10px;
+      margin-top:16px;
+    ">
+      <button
+        type="button"
+        data-decision
+        ${deciding ? "disabled" : ""}
+        style="
+          flex:1;
+          padding:14px;
+          background:#16a34a;
+          color:white;
+          border:0;
+          border-radius:8px;
+          font-weight:bold;
+        "
+        onclick="decide('${r.id}','확정')">
+        예약 확정
+      </button>
+
+      <button
+        type="button"
+        data-decision
+        ${deciding ? "disabled" : ""}
+        style="
+          flex:1;
+          padding:14px;
+          background:#dc2626;
+          color:white;
+          border:0;
+          border-radius:8px;
+          font-weight:bold;
+        "
+        onclick="decide('${r.id}','거절')">
+        예약 거절
+      </button>
+    </div>
+  ` : "";
+
   return `
     <div class="item">
-      <span class="pill">
-        ${expired ? "응답 기한 경과" : esc(r.status)}
-      </span>
-      <p>${esc(serviceName(r.service))}</p>
+      <span class="pill">${esc(status)}</span>
+      <p><b>${esc(serviceName(r.service))}</b></p>
+
       <p><b>출발지:</b> ${esc(r.pickup)}</p>
       <p>${esc(r.pickup_detail)}</p>
       <p>${pickupMap}</p>
+
       <p><b>목적지:</b> ${esc(r.destination)}</p>
       <p>${destinationMap}</p>
+
       <p>${esc(r.customer)} · ${esc(r.phone)}</p>
       <p>탑승 인원: ${esc(r.people)}명</p>
-      <p>${r.mode === "now" ? "즉시 예약" : "시간 예약"}</p>
+
+      <p>
+        ${r.mode === "now"
+          ? "즉시 예약"
+          : "시간 예약"}
+      </p>
+
       <p>${fmt(r.starts)}</p>
       <p>예상 이용 시간: ${esc(r.duration)}분</p>
       <p>응답 기한: ${fmt(r.deadline)}</p>
+
+      ${actions}
     </div>
   `;
 }
@@ -492,6 +574,84 @@ async function loadBookings() {
     "처리 내역이 없습니다.";
 }
 
+async function decide(id, action) {
+  if (!db || !admin || !driver || deciding) return;
+
+  if (!["확정", "거절"].includes(action)) {
+    return toast("잘못된 처리 요청입니다.");
+  }
+
+  if (!confirm(`이 예약을 ${action}하시겠습니까?`)) {
+    return;
+  }
+
+  deciding = true;
+
+  document.querySelectorAll(
+    "[data-decision]"
+  ).forEach(b => b.disabled = true);
+
+  try {
+    if (!(await checkAdmin())) {
+      throw Error("관리자 인증이 필요합니다.");
+    }
+
+    const { data, error } =
+      await db.functions.invoke(
+        "taxi-test-decide",
+        {
+          body: {
+            id,
+            action
+          },
+          headers: {
+            Authorization:
+              "Bearer " + session.access_token
+          }
+        }
+      );
+
+    if (error) {
+      let detail = null;
+
+      try {
+        detail = await error.context.json();
+      } catch {}
+
+      throw Error(
+        detail?.message || error.message
+      );
+    }
+
+    if (
+      !data?.success ||
+      data.environment !== "test" ||
+      data.booking?.id !== id ||
+      data.booking?.status !== action
+    ) {
+      throw Error(
+        data?.message || "예약 처리 결과를 확인할 수 없습니다."
+      );
+    }
+
+    toast(
+      `테스트 예약 ${action} 완료 · 알림톡 발송 없음`
+    );
+
+  } catch (error) {
+    toast(error.message);
+
+  } finally {
+    deciding = false;
+
+    document.querySelectorAll(
+      "[data-decision]"
+    ).forEach(b => b.disabled = false);
+
+    await loadBookings();
+  }
+}
+
 $("form").onsubmit = async e => {
   e.preventDefault();
 
@@ -524,6 +684,18 @@ $("form").onsubmit = async e => {
     return toast("예약 시간을 확인해 주세요.");
   }
 
+  const customer = $("name").value.trim();
+  const phone = $("phone").value.replace(/\D/g, "");
+
+  if (
+    customer !== "테스트 고객" ||
+    phone !== "01000000000"
+  ) {
+    return toast(
+      "테스트 고객 / 01000000000만 입력해 주세요."
+    );
+  }
+
   loading = true;
   renderSlots();
 
@@ -536,8 +708,8 @@ $("form").onsubmit = async e => {
       pickup: $("from").value.trim(),
       pickup_detail: $("pickupdetail").value.trim(),
       destination: $("to").value.trim(),
-      customer: $("name").value.trim(),
-      phone: $("phone").value.replace(/\D/g, ""),
+      customer,
+      phone,
       people: Number($("people").value),
       starts: new Date(starts).toISOString(),
       duration: 60,
@@ -586,14 +758,17 @@ $("form").onsubmit = async e => {
         <p><b>테스트 예약 접수 완료</b></p>
         <p>${esc(body.pickup)}</p>
         <p>→ ${esc(body.destination)}</p>
+
         <p>출발지 좌표:
           ${pickup.lat.toFixed(6)},
           ${pickup.lng.toFixed(6)}
         </p>
+
         <p>목적지 좌표:
           ${destination.lat.toFixed(6)},
           ${destination.lng.toFixed(6)}
         </p>
+
         <p>예약 번호: ${esc(data.booking.id)}</p>
         <p>응답 기한: ${fmt(data.booking.deadline)}</p>
         <p>알림톡 발송 없음</p>
@@ -627,15 +802,13 @@ function toggleService() {
   toast("서비스 운영 설정은 준비 중입니다.");
 }
 
-function decide() {
-  toast("예약 확정 및 거절은 다음 단계에서 연결합니다.");
-}
-
 function loadAffiliateStats() {
   toast("테스트 환경에서는 제휴 기능을 사용하지 않습니다.");
 }
 
 async function refresh() {
+  if (deciding || loading) return;
+
   renderSlots();
 
   if (driver && admin) {
@@ -705,10 +878,14 @@ async function init() {
     await view();
 
     setInterval(() => {
-      if (!document.hidden && !loading) {
+      if (
+        !document.hidden &&
+        !loading &&
+        !deciding
+      ) {
         refresh().catch(() => {});
       }
-    }, 15000);
+    }, 5000);
 
   } catch (error) {
     db = null;
