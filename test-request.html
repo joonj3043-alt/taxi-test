@@ -89,7 +89,9 @@ value="joonj3043@gmail.com" required>
 <input id="password" type="password"
 autocomplete="current-password" required>
 
-<button id="loginButton">관리자 로그인</button>
+<button id="loginButton" type="submit" disabled>
+관리자 로그인
+</button>
 </form>
 </section>
 
@@ -164,152 +166,216 @@ value="01000000000" required>
 <option value="360">6시간</option>
 </select>
 
-<button id="bookingButton">테스트 예약 접수</button>
+<button id="bookingButton" type="submit">
+테스트 예약 접수
+</button>
 </form>
 
 <button id="logout" type="button">로그아웃</button>
 </section>
 
-<pre id="result">로그인 대기 중</pre>
+<pre id="result">서버 연결 준비 중...</pre>
 </main>
 
 <script>
-const URL = "https://ffmjgdrnvtzehobiszgx.supabase.co";
-const KEY = "sb_publishable_0-dMUOs85efncWCJNM9PsQ_6gZIFxXV";
+(function () {
+  "use strict";
 
-const db = window.supabase.createClient(URL, KEY, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false
+  const SUPABASE_URL =
+    "https://ffmjgdrnvtzehobiszgx.supabase.co";
+
+  const SUPABASE_KEY =
+    "sb_publishable_0-dMUOs85efncWCJNM9PsQ_6gZIFxXV";
+
+  const $ = id => document.getElementById(id);
+
+  function show(value) {
+    $("result").textContent =
+      typeof value === "string"
+        ? value
+        : JSON.stringify(value, null, 2);
   }
-});
 
-const $ = id => document.getElementById(id);
-
-function show(value) {
-  $("result").textContent =
-    typeof value === "string"
-      ? value
-      : JSON.stringify(value, null, 2);
-}
-
-$("mode").addEventListener("change", () => {
-  const later = $("mode").value === "later";
-  $("timeSection").hidden = !later;
-  $("starts").required = later;
-});
-
-$("loginForm").addEventListener("submit", async e => {
-  e.preventDefault();
-  $("loginButton").disabled = true;
-  show("로그인 확인 중...");
+  let db;
 
   try {
-    const { data, error } =
-      await db.auth.signInWithPassword({
-        email: $("email").value.trim(),
-        password: $("password").value
-      });
-
-    $("password").value = "";
-
-    if (error) throw error;
-
-    const { data: admin, error: adminError } = await db
-      .from("taxi_test_admins")
-      .select("uid")
-      .eq("uid", data.user.id)
-      .maybeSingle();
-
-    if (adminError || !admin) {
-      await db.auth.signOut({ scope: "local" });
-      throw new Error("테스트 관리자 권한이 없습니다.");
+    if (!window.supabase?.createClient) {
+      throw new Error("Supabase 라이브러리 로딩 실패");
     }
 
-    $("loginSection").hidden = true;
-    $("bookingSection").hidden = false;
-    show("관리자 로그인 성공. 예약 정보를 입력하세요.");
+    const parsedUrl = new window.URL(SUPABASE_URL);
 
-  } catch (error) {
-    show("로그인 실패: " + error.message);
-  } finally {
-    $("password").value = "";
-    $("loginButton").disabled = false;
-  }
-});
+    if (parsedUrl.protocol !== "https:") {
+      throw new Error("서버 주소 오류");
+    }
 
-$("bookingForm").addEventListener("submit", async e => {
-  e.preventDefault();
-  $("bookingButton").disabled = true;
-  show("테스트 예약 저장 중...");
-
-  try {
-    const mode = $("mode").value;
-
-    const payload = {
-      mode,
-      service: $("service").value,
-      pickup: $("pickup").value.trim(),
-      pickup_detail: $("pickupDetail").value.trim(),
-      destination: $("destination").value.trim(),
-      customer: $("customer").value.trim(),
-      phone: $("phone").value.trim(),
-      people: Number($("people").value),
-      duration: Number($("duration").value),
-      starts: mode === "later"
-        ? new Date($("starts").value).toISOString()
-        : new Date().toISOString(),
-      pickup_lat: null,
-      pickup_lng: null,
-      destination_lat: null,
-      destination_lng: null
-    };
-
-    const { data, error } = await db.functions.invoke(
-      "taxi-test-request",
-      { body: payload }
+    db = window.supabase.createClient(
+      SUPABASE_URL,
+      SUPABASE_KEY,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false
+        }
+      }
     );
 
-    if (error) {
-      let detail = null;
-
-      try {
-        detail = await error.context.json();
-      } catch (_) {}
-
-      throw new Error(
-        detail?.message || error.message
-      );
-    }
-
-    if (!data?.success || data.environment !== "test") {
-      throw new Error("테스트 예약 저장 실패");
-    }
-
-    show(data);
+    $("loginButton").disabled = false;
+    show("연결 준비 완료. 관리자 로그인 대기 중");
 
   } catch (error) {
-    show("예약 접수 실패: " + error.message);
-  } finally {
-    $("bookingButton").disabled = false;
-  }
-});
-
-$("logout").addEventListener("click", async () => {
-  const { error } = await db.auth.signOut({
-    scope: "local"
-  });
-
-  if (error) {
-    show("로그아웃 실패: " + error.message);
+    show("초기 연결 오류: " + error.message);
     return;
   }
 
-  $("bookingSection").hidden = true;
-  $("loginSection").hidden = false;
-  show("로그아웃 완료");
-});
+  $("mode").addEventListener("change", () => {
+    const later = $("mode").value === "later";
+    $("timeSection").hidden = !later;
+    $("starts").required = later;
+  });
+
+  $("loginForm").addEventListener("submit", async e => {
+    e.preventDefault();
+
+    $("loginButton").disabled = true;
+    show("로그인 확인 중...");
+
+    try {
+      const { data, error } =
+        await db.auth.signInWithPassword({
+          email: $("email").value.trim(),
+          password: $("password").value
+        });
+
+      $("password").value = "";
+
+      if (error) throw error;
+
+      const { data: admin, error: adminError } =
+        await db
+          .from("taxi_test_admins")
+          .select("uid")
+          .eq("uid", data.user.id)
+          .maybeSingle();
+
+      if (adminError || !admin) {
+        await db.auth.signOut({ scope: "local" });
+        throw new Error(
+          "테스트 관리자 권한이 없습니다."
+        );
+      }
+
+      $("loginSection").hidden = true;
+      $("bookingSection").hidden = false;
+
+      show("관리자 로그인 성공. 예약 정보를 입력하세요.");
+
+    } catch (error) {
+      show("로그인 실패: " + error.message);
+    } finally {
+      $("password").value = "";
+      $("loginButton").disabled = false;
+    }
+  });
+
+  $("bookingForm").addEventListener("submit", async e => {
+    e.preventDefault();
+
+    $("bookingButton").disabled = true;
+    $("logout").disabled = true;
+    show("테스트 예약 저장 중...");
+
+    try {
+      const mode = $("mode").value;
+
+      const { data: sessionData, error: sessionError } =
+        await db.auth.getSession();
+
+      if (sessionError || !sessionData.session) {
+        throw new Error("다시 로그인해주세요.");
+      }
+
+      const payload = {
+        mode: mode,
+        service: $("service").value,
+        pickup: $("pickup").value.trim(),
+        pickup_detail: $("pickupDetail").value.trim(),
+        destination: $("destination").value.trim(),
+        customer: $("customer").value.trim(),
+        phone: $("phone").value.trim(),
+        people: Number($("people").value),
+        duration: Number($("duration").value),
+        starts: mode === "later"
+          ? new Date($("starts").value).toISOString()
+          : new Date().toISOString(),
+        pickup_lat: null,
+        pickup_lng: null,
+        destination_lat: null,
+        destination_lng: null
+      };
+
+      const { data, error } = await db.functions.invoke(
+        "taxi-test-request",
+        {
+          body: payload,
+          headers: {
+            Authorization:
+              "Bearer " + sessionData.session.access_token
+          }
+        }
+      );
+
+      if (error) {
+        let detail = null;
+
+        try {
+          detail = await error.context.json();
+        } catch (_) {}
+
+        throw new Error(
+          detail?.message || error.message
+        );
+      }
+
+      if (!data?.success || data.environment !== "test") {
+        throw new Error("테스트 예약 저장 실패");
+      }
+
+      show({
+        success: true,
+        environment: data.environment,
+        booking: {
+          id: data.booking.id,
+          status: data.booking.status,
+          deadline: data.booking.deadline
+        }
+      });
+
+    } catch (error) {
+      show("예약 접수 실패: " + error.message);
+    } finally {
+      $("bookingButton").disabled = false;
+      $("logout").disabled = false;
+    }
+  });
+
+  $("logout").addEventListener("click", async () => {
+    const { error } = await db.auth.signOut({
+      scope: "local"
+    });
+
+    if (error) {
+      show("로그아웃 실패: " + error.message);
+      return;
+    }
+
+    $("bookingSection").hidden = true;
+    $("loginSection").hidden = false;
+    show("로그아웃 완료");
+  });
+
+})();
 </script>
 </body>
 </html>
