@@ -1,1 +1,11 @@
-(()=>{let rows=[],session=null;const services=Object.fromEntries(['airport','long','cargo','moving','express','parcel','logistics','event','luggage','mode_now','mode_later'].map(k=>[k,true]));let accepting=true;const ok=data=>({data,error:null});const err=message=>({error:{message}});const auth={getSession:async()=>ok({session}),onAuthStateChange:()=>{},signInWithPassword:async({email,password})=>{if(email!=='demo@example.com'||password!=='demo1234')return err('테스트 계정을 사용하세요');session={user:{id:'demo'},access_token:'demo'};return ok({session})},signOut:async()=>{session=null;return ok(null)},signInWithOAuth:async()=>err('테스트에서는 카카오 로그인을 사용하지 않습니다')};window.supabase={createClient:()=>({auth,functions:{invoke:async()=>ok({received:0,completed:0,pending_reward:0,paid_reward:0})},rpc:async(n,p={})=>{for(const r of rows)if(r.status==='대기'&&Date.parse(r.deadline)<Date.now())r.status='만료';switch(n){case 'taxi_available':return ok({accepting,phone:'',services,busy:rows.filter(r=>r.status==='확정').map(r=>({starts:r.starts,ends:new Date(Date.parse(r.starts)+(r.duration+30)*60000).toISOString()}))});case 'taxi_request':{const id=crypto.randomUUID(),token=crypto.randomUUID(),deadline=new Date(Date.now()+(p.p_mode==='now'?2:15)*60000).toISOString();rows.push({...p,id,token,deadline,status:'대기',mode:p.p_mode,service:p.p_service,coords:window.previewCoords||null});return ok({id,token,deadline})}case 'taxi_is_admin':return ok(!!session);case 'taxi_list':return session?ok(rows):err('권한 없음');case 'taxi_member_results':return ok([]);case 'taxi_result':return ok(rows.find(r=>r.id===p.p_id&&r.token===p.p_token)||null);case 'taxi_decide':{if(!session)return err('권한 없음');const r=rows.find(r=>r.id===p.p_id);if(!r)return err('예약 없음');if(['확정','거절'].includes(p.p_action)&&r.status!=='대기')return err('이미 처리된 예약');r.status=p.p_action;if(p.p_duration)r.duration=p.p_duration;return ok('테스트 '+r.status+' · 알림톡 발송 생략')}case 'taxi_config':accepting=p.p_open;return ok(null);case 'taxi_service_config':services[p.p_service]=p.p_enabled;return ok(null);default:return err('테스트 미지원')}}})};})();
+(() => {
+  "use strict";
+
+  window.supabase = undefined;
+
+  window.TAXI_TEST_MODE = true;
+
+  console.info(
+    "테스트 환경: 가상 데이터베이스 제거 완료"
+  );
+})();
