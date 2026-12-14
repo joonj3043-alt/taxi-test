@@ -1,0 +1,315 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>춘천콜밴용달 예약 테스트</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  font-family: sans-serif;
+  background: #f4f6f9;
+  margin: 0;
+  padding: 20px;
+}
+main {
+  max-width: 500px;
+  margin: auto;
+  background: white;
+  padding: 24px;
+  border-radius: 16px;
+}
+h1 { font-size: 23px; }
+h2 { font-size: 18px; margin-top: 25px; }
+label {
+  display: block;
+  font-size: 14px;
+  margin-top: 14px;
+  margin-bottom: 6px;
+}
+input, select, button {
+  width: 100%;
+  padding: 13px;
+  border-radius: 8px;
+  font-size: 16px;
+}
+input, select {
+  border: 1px solid #d4d8df;
+}
+button {
+  border: 0;
+  background: #175cdb;
+  color: white;
+  cursor: pointer;
+  margin-top: 15px;
+}
+button:disabled {
+  background: #a5adba;
+  cursor: not-allowed;
+}
+#logout { background: #555; }
+.notice {
+  color: #925500;
+  background: #fff4d8;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f1f3f6;
+  padding: 15px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>춘천콜밴용달 예약 테스트</h1>
+
+<p class="notice">
+테스트 전용 페이지입니다.
+실제 고객 정보 입력 및 알림톡 발송 없음.
+</p>
+
+<section id="loginSection">
+<h2>관리자 로그인</h2>
+
+<form id="loginForm">
+<label for="email">이메일</label>
+<input id="email" type="email"
+value="joonj3043@gmail.com" required>
+
+<label for="password">비밀번호</label>
+<input id="password" type="password"
+autocomplete="current-password" required>
+
+<button id="loginButton">관리자 로그인</button>
+</form>
+</section>
+
+<section id="bookingSection" hidden>
+<h2>고객 예약 접수 테스트</h2>
+
+<form id="bookingForm">
+
+<label for="mode">예약 방식</label>
+<select id="mode">
+<option value="now">즉시 예약</option>
+<option value="later">시간 예약</option>
+</select>
+
+<div id="timeSection" hidden>
+<label for="starts">예약 일시</label>
+<input id="starts" type="datetime-local">
+</div>
+
+<label for="service">이용 서비스</label>
+<select id="service">
+<option value="general">일반 콜밴</option>
+<option value="airport">공항 이동</option>
+<option value="long">장거리 이동</option>
+<option value="cargo">용달 운송</option>
+<option value="moving">이사</option>
+<option value="express">긴급 운송</option>
+<option value="parcel">택배 운송</option>
+<option value="logistics">물류 운송</option>
+<option value="event">행사 이동</option>
+<option value="luggage">짐 운송</option>
+<option value="hospital">병원 이동</option>
+<option value="regular">정기 이용</option>
+</select>
+
+<label for="pickup">출발지</label>
+<input id="pickup"
+value="춘천역" maxlength="300" required>
+
+<label for="pickupDetail">출발지 상세주소</label>
+<input id="pickupDetail"
+value="정문 앞" maxlength="200">
+
+<label for="destination">목적지</label>
+<input id="destination"
+value="남춘천역" maxlength="300" required>
+
+<label for="customer">고객 이름</label>
+<input id="customer"
+value="테스트 고객" maxlength="50" required>
+
+<label for="phone">전화번호</label>
+<input id="phone" type="tel"
+value="01000000000" required>
+
+<label for="people">탑승 인원</label>
+<select id="people">
+<option value="0">0명 (운송만)</option>
+<option value="1" selected>1명</option>
+<option value="2">2명</option>
+<option value="3">3명</option>
+<option value="4">4명</option>
+<option value="5">5명</option>
+</select>
+
+<label for="duration">예상 이용 시간</label>
+<select id="duration">
+<option value="30">30분</option>
+<option value="60" selected>1시간</option>
+<option value="120">2시간</option>
+<option value="180">3시간</option>
+<option value="360">6시간</option>
+</select>
+
+<button id="bookingButton">테스트 예약 접수</button>
+</form>
+
+<button id="logout" type="button">로그아웃</button>
+</section>
+
+<pre id="result">로그인 대기 중</pre>
+</main>
+
+<script>
+const URL = "https://ffmjgdrnvtzehobiszgx.supabase.co";
+const KEY = "sb_publishable_0-dMUOs85efncWCJNM9PsQ_6gZIFxXV";
+
+const db = window.supabase.createClient(URL, KEY, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false
+  }
+});
+
+const $ = id => document.getElementById(id);
+
+function show(value) {
+  $("result").textContent =
+    typeof value === "string"
+      ? value
+      : JSON.stringify(value, null, 2);
+}
+
+$("mode").addEventListener("change", () => {
+  const later = $("mode").value === "later";
+  $("timeSection").hidden = !later;
+  $("starts").required = later;
+});
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("loginButton").disabled = true;
+  show("로그인 확인 중...");
+
+  try {
+    const { data, error } =
+      await db.auth.signInWithPassword({
+        email: $("email").value.trim(),
+        password: $("password").value
+      });
+
+    $("password").value = "";
+
+    if (error) throw error;
+
+    const { data: admin, error: adminError } = await db
+      .from("taxi_test_admins")
+      .select("uid")
+      .eq("uid", data.user.id)
+      .maybeSingle();
+
+    if (adminError || !admin) {
+      await db.auth.signOut({ scope: "local" });
+      throw new Error("테스트 관리자 권한이 없습니다.");
+    }
+
+    $("loginSection").hidden = true;
+    $("bookingSection").hidden = false;
+    show("관리자 로그인 성공. 예약 정보를 입력하세요.");
+
+  } catch (error) {
+    show("로그인 실패: " + error.message);
+  } finally {
+    $("password").value = "";
+    $("loginButton").disabled = false;
+  }
+});
+
+$("bookingForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("bookingButton").disabled = true;
+  show("테스트 예약 저장 중...");
+
+  try {
+    const mode = $("mode").value;
+
+    const payload = {
+      mode,
+      service: $("service").value,
+      pickup: $("pickup").value.trim(),
+      pickup_detail: $("pickupDetail").value.trim(),
+      destination: $("destination").value.trim(),
+      customer: $("customer").value.trim(),
+      phone: $("phone").value.trim(),
+      people: Number($("people").value),
+      duration: Number($("duration").value),
+      starts: mode === "later"
+        ? new Date($("starts").value).toISOString()
+        : new Date().toISOString(),
+      pickup_lat: null,
+      pickup_lng: null,
+      destination_lat: null,
+      destination_lng: null
+    };
+
+    const { data, error } = await db.functions.invoke(
+      "taxi-test-request",
+      { body: payload }
+    );
+
+    if (error) {
+      let detail = null;
+
+      try {
+        detail = await error.context.json();
+      } catch (_) {}
+
+      throw new Error(
+        detail?.message || error.message
+      );
+    }
+
+    if (!data?.success || data.environment !== "test") {
+      throw new Error("테스트 예약 저장 실패");
+    }
+
+    show(data);
+
+  } catch (error) {
+    show("예약 접수 실패: " + error.message);
+  } finally {
+    $("bookingButton").disabled = false;
+  }
+});
+
+$("logout").addEventListener("click", async () => {
+  const { error } = await db.auth.signOut({
+    scope: "local"
+  });
+
+  if (error) {
+    show("로그아웃 실패: " + error.message);
+    return;
+  }
+
+  $("bookingSection").hidden = true;
+  $("loginSection").hidden = false;
+  show("로그아웃 완료");
+});
+</script>
+</body>
+</html>
