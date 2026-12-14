@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>춘천콜밴용달 연결 테스트</title>
+<style>
+body {
+  font-family: sans-serif;
+  background: #f4f6f8;
+  padding: 24px;
+}
+main {
+  max-width: 480px;
+  margin: auto;
+  background: white;
+  padding: 24px;
+  border-radius: 16px;
+}
+input, button {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px;
+  margin: 8px 0;
+}
+button {
+  background: #17394f;
+  color: white;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: .5;
+}
+pre {
+  white-space: pre-wrap;
+  background: #eef2f5;
+  padding: 15px;
+}
+</style>
+</head>
+<body>
+<main>
+<h2>춘천콜밴용달 연결 테스트</h2>
+<p>테스트 전용 · 실제 알림톡 발송 없음</p>
+
+<input id="url" placeholder="Supabase Project URL">
+<input id="key" placeholder="Publishable Key">
+<input id="email" type="email" placeholder="관리자 이메일">
+<input id="password" type="password" placeholder="비밀번호">
+
+<button id="login">관리자 로그인</button>
+<button id="booking" disabled>테스트 예약 저장</button>
+<button id="logout" disabled>로그아웃</button>
+
+<pre id="result">연결 대기 중</pre>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const $ = id => document.getElementById(id);
+let db;
+
+function show(message) {
+  $('result').textContent = message;
+}
+
+$('login').onclick = async () => {
+  $('login').disabled = true;
+  $('booking').disabled = true;
+
+  try {
+    const url = $('url').value.trim();
+    const key = $('key').value.trim();
+
+    if (!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(url)) {
+      throw new Error('Project URL을 확인하세요.');
+    }
+
+    if (!key.startsWith('sb_publishable_')) {
+      throw new Error('Publishable Key만 입력하세요.');
+    }
+
+    db = supabase.createClient(url, key, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false
+      }
+    });
+
+    const { data, error } =
+      await db.auth.signInWithPassword({
+        email: $('email').value.trim(),
+        password: $('password').value
+      });
+
+    $('password').value = '';
+
+    if (error) throw error;
+
+    const { data: admin, error: adminError } =
+      await db.from('taxi_test_admins')
+        .select('uid')
+        .eq('uid', data.user.id)
+        .maybeSingle();
+
+    if (adminError || !admin) {
+      await db.auth.signOut({ scope: 'local' });
+      throw new Error('테스트 관리자 권한 없음');
+    }
+
+    show('관리자 로그인 성공');
+    $('booking').disabled = false;
+    $('logout').disabled = false;
+
+  } catch (e) {
+    $('password').value = '';
+    show('로그인 실패: ' + e.message);
+  } finally {
+    $('login').disabled = false;
+  }
+};
+
+$('booking').onclick = async () => {
+  $('booking').disabled = true;
+
+  try {
+    const { data, error } =
+      await db.functions.invoke('taxi-test-booking', {
+        body: {}
+      });
+
+    if (error) throw error;
+
+    if (!data?.success || data.environment !== 'test') {
+      throw new Error('테스트 예약 저장 실패');
+    }
+
+    show(JSON.stringify(data, null, 2));
+
+  } catch (e) {
+    show('예약 저장 실패: ' + e.message);
+  } finally {
+    $('booking').disabled = false;
+  }
+};
+
+$('logout').onclick = async () => {
+  await db.auth.signOut({ scope: 'local' });
+  $('booking').disabled = true;
+  $('logout').disabled = true;
+  show('로그아웃 완료');
+};
+</script>
+</body>
+</html>
