@@ -1,62 +1,724 @@
-const $=id=>document.getElementById(id), cfg=window.TAXI_CONFIG||{};let db, state={accepting:false,phone:'',busy:[]}, mode='now', driver=false, admin=false, loading=false;const key='taxi_preview_receipts_v1';
-const serviceInfo={"airport": ["공항 픽업·샌딩", "✈", "공항 이동 및 짐 운송 범위와 요금은 기사님과 확인해 주세요."], "long": ["장거리 운행", "↗", "시외·장거리 운송 범위와 요금은 기사님과 확인해 주세요."], "cargo": ["콜밴·용달 운송", "▣", "짐의 종류와 크기, 소량 화물 및 거래처 납품 등 운송 조건을 확인해 주세요."], "moving": ["소형이사·짐 운송", "□", "이사 물품과 상하차 조건은 기사님과 협의해 주세요."], "express": ["당일배송·긴급화물", "⚡", "당일 운송 가능 여부와 물품 정보를 기사님과 확인해 주세요."], "parcel": ["꽃·각종 물품 배송", "✿", "배송 물품과 취급 조건을 기사님과 확인해 주세요."], "logistics": ["농수산물·상가 물류", "▤", "보따리무역, 소량 화물, 거래처 납품, 농수산물 및 상가 물류의 운송 조건을 협의해 주세요."], "event": ["단체행사 짐 운송", "▦", "단체행사·야유회·수련회 물품과 운송 일정을 협의해 주세요."], "luggage": ["짐 동반 이동", "▣", "짐 동반 조건 및 탑승 가능 인원은 기사님과 확인해 주세요."]};
-const historicalServices={"general": ["일반 이동"], "hospital": ["병원 동행"], "regular": ["정기 예약"]};
-const cargoServices=new Set(["cargo", "moving", "express", "parcel", "logistics", "event"]);
-const modeLabels={mode_now:'즉시 호출',mode_later:'시간 지정 예약'};
-let selectedService='airport',savingService=false;
-function serviceOpen(k){return state.services?.[k]===true}
-function modeOpen(v){return state.services?.['mode_'+v]===true}
-function selectService(k,scroll){if(!serviceInfo[k]||!serviceOpen(k))return;selectedService=k;renderServices();renderSlots();if(scroll)$('booking').scrollIntoView({behavior:'smooth'})}
-function settingRow(k,label){const on=serviceOpen(k);return `<div class="driver-service"><b id="setting-${k}">${label}</b><div class="service-switch-control"><span class="switch-status" aria-hidden="true">${on?'운영 중':'중지'}</span><button class="service-switch" type="button" role="switch" aria-checked="${on}" aria-labelledby="setting-${k}" onclick="toggleService('${k}')" ${!state.services||savingService?'disabled':''}><span class="switch-track" aria-hidden="true"></span></button></div></div>`}
-function renderServices(){
- const keys=Object.keys(serviceInfo),visible=keys.filter(serviceOpen);if(!serviceOpen(selectedService))selectedService=visible[0]||'';
- const active=state.accepting&&(modeOpen('now')||modeOpen('later'));
- $('serviceCards').innerHTML=visible.map(k=>`<button type="button" aria-pressed="${k===selectedService}" onclick="selectService('${k}',true)"><span>${serviceInfo[k][1]}</span>${serviceInfo[k][0]}<small>${active?'예약 문의':'전화 문의 가능'}</small></button>`).join('')||'<p class="note">현재 표시할 서비스가 없습니다. 전화로 문의해 주세요.</p>';
- $('service').innerHTML=visible.map(k=>`<option value="${k}">${serviceInfo[k][0]}</option>`).join('')||'<option value="">접수 가능한 서비스 없음</option>';
- $('service').value=selectedService;$('service').disabled=!active||!selectedService;
- $('serviceHelp').textContent=serviceInfo[selectedService]?.[2]||'현재 접수 가능한 서비스가 없습니다.';
- const isCargo=cargoServices.has(selectedService),oldPeople=$('people').value;
- $('peopleLabel').textContent=isCargo?'동승 인원 (운송 조건 협의)':'탑승 인원 (짐 동반 조건 확인)';
- $('people').innerHTML=(isCargo?'<option value="0">동승 없음</option>':'')+[1,2,3,4,5].map(n=>`<option value="${n}">${n}명</option>`).join('');
- if([...$('people').options].some(o=>o.value===oldPeople))$('people').value=oldPeople;
- $('nowMode').disabled=!state.accepting||!modeOpen('now');$('laterMode').disabled=!state.accepting||!modeOpen('later');
- if(!modeOpen(mode)){if(modeOpen('now'))setMode('now');else if(modeOpen('later'))setMode('later');}
- if(driver&&admin){$('driverServices').innerHTML=keys.map(k=>settingRow(k,serviceInfo[k][0])).join('');$('driverModes').innerHTML=Object.keys(modeLabels).map(k=>settingRow(k,modeLabels[k])).join('');}
+
+"use strict";
+
+const $ = id => document.getElementById(id);
+const cfg = window.TAXI_CONFIG || {};
+
+let db = null;
+let mode = "now";
+let driver = false;
+let admin = false;
+let loading = false;
+let session = null;
+let selectedService = "airport";
+
+const serviceInfo = {
+  airport: ["공항 픽업·샌딩", "✈"],
+  long: ["장거리 운행", "↗"],
+  cargo: ["콜밴·용달 운송", "▣"],
+  moving: ["소형이사·짐 운송", "□"],
+  express: ["당일배송·긴급화물", "⚡"],
+  parcel: ["꽃·각종 물품 배송", "✿"],
+  logistics: ["농수산물·상가 물류", "▤"],
+  event: ["단체행사 짐 운송", "▦"],
+  luggage: ["짐 동반 이동", "▣"]
+};
+
+const cargoServices = new Set([
+  "cargo", "moving", "express",
+  "parcel", "logistics", "event"
+]);
+
+const esc = s => String(s ?? "").replace(
+  /[&<>"']/g,
+  c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c])
+);
+
+const dateStr = d => new Intl.DateTimeFormat(
+  "sv-SE",
+  {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }
+).format(d);
+
+const fmt = d => new Date(d).toLocaleString(
+  "ko-KR",
+  { timeZone: "Asia/Seoul" }
+);
+
+function toast(message) {
+  $("toast").textContent = message;
+  $("toast").classList.remove("hidden");
+
+  clearTimeout(toast.timer);
+
+  toast.timer = setTimeout(() => {
+    $("toast").classList.add("hidden");
+  }, 5000);
 }
-async function toggleService(k){if(savingService||!admin||!state.services||!(k in serviceInfo||k in modeLabels))return;savingService=true;renderServices();try{await rpc('taxi_service_config',{p_service:k,p_enabled:!serviceOpen(k)});toast('운영 설정 저장 완료')}catch(e){toast(e.message)}finally{savingService=false;await refresh()}}
-function serviceName(k){return serviceInfo[k]?.[0]||historicalServices[k]?.[0]||'기존 서비스'}
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const dateStr=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
-const start=(day,t)=>Date.parse(day+'T'+t+':00+09:00');
-const fmt=d=>new Date(d).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
-$('day').min=dateStr(new Date());$('day').max=dateStr(new Date(Date.now()+30*864e5));$('day').value=dateStr(new Date());document.querySelector('header b').textContent=cfg.brand||'개인택시';
-function toast(s){$('toast').textContent=s;$('toast').classList.remove('hidden');setTimeout(()=>$('toast').classList.add('hidden'),3500)}
-async function rpc(name,args={}){if(!db)throw Error('데이터베이스 설정이 필요합니다.');const {data,error}=await db.rpc(name,args);if(error)throw Error(error.message);return data}
-function conflict(s,d){return state.busy.some(b=>s<Date.parse(b.ends)&&s+(d+30)*60000>Date.parse(b.starts))}
-function setMode(v){if(!modeOpen(v)&&state.services)return;mode=v;$('nowMode').setAttribute('aria-pressed',v==='now');$('laterMode').setAttribute('aria-pressed',v==='later');$('laterFields').classList.toggle('hidden',v==='now');$('day').required=v==='later';$('time').required=v==='later';$('modeHelp').textContent=v==='now'?'기사님에게 즉시 운송 요청을 보냅니다. 2분 내 미응답 시 만료됩니다.':'원하는 이용 시간을 선택하세요. 15분 내 미응답 시 만료됩니다.';$('submit').textContent=v==='now'?'바로 예약 신청':'시간 예약 신청';if(v==='later')updateTimes();else renderSlots()}
-function updateTimes(){const old=$('time').value;let options='';for(let m=0;m<1440;m+=10){const t=String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');if(start($('day').value,t)>Date.now()+15*60000)options+=`<option value="${t}">${t}</option>`} $('time').innerHTML=options;if([...$('time').options].some(o=>o.value===old))$('time').value=old;renderSlots()}
-function requestStart(){return mode==='now'?Date.now():start($('day').value,$('time').value)}
-function renderSlots(){const s=requestStart(),busy=Number.isFinite(s)&&conflict(s,60),invalid=!Number.isFinite(s)||(mode==='later'&&s<=Date.now()+15*60000);$('slotmsg').classList.toggle('hidden',!busy&&!invalid);$('slotmsg').innerHTML=busy?'해당 시간은 예약이 마감되었습니다. <button type="button" onclick="callDriver()">전화 문의</button>':'다른 날짜 또는 시간을 선택하거나 <button type="button" onclick="callDriver()">전화 문의</button>해 주세요.';$('submit').disabled=!db||!state.accepting||!serviceOpen(selectedService)||!modeOpen(mode)||loading||busy||invalid}
-function callDriver(){toast('테스트 환경에서는 전화 연결하지 않습니다.')}
-function receipts(){try{return JSON.parse(localStorage.getItem(key))||[]}catch{return []}}
-async function results(){const {data:{session}}=await db.auth.getSession();let r=session?await rpc('taxi_member_results'):await Promise.all(receipts().slice(0,30).map(async x=>{try{return await rpc('taxi_result',{p_id:x.id,p_token:x.token})}catch{return null}}));const {data:{session:currentSession}}=await db.auth.getSession();if((session?.user.id||null)!==(currentSession?.user.id||null))return;$('mine').innerHTML=r.filter(Boolean).map(x=>`<div class="item"><span class="pill">${esc(x.status)}</span><p>${esc(serviceName(x.service))} · ${x.mode==='now'?'바로 예약':fmt(x.starts)}</p>${x.status==='대기'?`<p>응답 기한: ${fmt(x.deadline)}</p>`:''}${['거절','만료','취소'].includes(x.status)?'<button onclick="callDriver()">전화 문의</button>':''}</div>`).join('')||(session?'<p class="note">회원 예약 내역이 없습니다.</p>':'<p class="note">이 브라우저에서 신청한 비회원 예약이 없습니다.</p>')}
-function card(r){return `<div class="item"><span class="pill">${esc(r.status)}</span><p>${esc(serviceName(r.service))}</p><p><b>${esc(r.pickup)} → ${esc(r.destination)}</b>${r.coords?` <a target="_blank" rel="noopener noreferrer" href="https://map.kakao.com/link/map/탑승위치,${Number(r.coords.lat)},${Number(r.coords.lng)}">탑승 위치 지도</a>`:''}</p><p>${r.mode==='now'?'바로 예약 · '+fmt(r.starts):'시간 예약 · '+fmt(r.starts)} · ${r.duration}분</p><p>${esc(r.customer)} · ${esc(r.phone)} · ${r.people===0?'동승 없음':r.people+'명'}</p>${r.status==='대기'?`<label>최종 운행 시간(분)</label><input id="dur-${r.id}" type="number" min="10" max="720" step="10" value="${r.duration}"><div class="actions"><button onclick="decide('${r.id}','확정')">수락</button><button class="alt" onclick="decide('${r.id}','거절')">거절</button></div>`:r.status==='확정'?`<p>차단 종료: ${fmt(Date.parse(r.starts)+(r.duration+30)*60000)}</p><div class="actions"><button onclick="decide('${r.id}','완료')">운행 완료</button><button class="alt" onclick="decide('${r.id}','취소')">예약 취소</button></div>`:''}</div>`}
-async function refresh(){if(!db)return;try{state=await rpc('taxi_available');renderServices();$('closed').classList.toggle('hidden',state.accepting&&(modeOpen('now')||modeOpen('later'))&&!!selectedService);renderSlots();if(driver&&admin){void loadAffiliateStats();$('onoff').textContent=state.accepting?'예약 접수 ON · 끄기':'예약 접수 OFF · 켜기';if(document.activeElement!==$('driverPhone'))$('driverPhone').value=state.phone; if(!document.activeElement?.id?.startsWith('dur-')){const rows=await rpc('taxi_list');$('pending').innerHTML=rows.filter(r=>r.status==='대기').map(card).join('')||'신규 요청이 없습니다.';$('history').innerHTML=rows.filter(r=>r.status!=='대기').map(card).join('')||'처리 내역이 없습니다.'}}else if(!driver)await results()}catch(e){state.accepting=false;state.services=null;renderServices();renderSlots();toast(e.message)}}
-async function toggleView(){driver=!driver;await view()}
-async function view(){admin=false;affiliateLast=0;affiliateEpoch++;$('affiliateStats').textContent='실적 조회 준비 중';if(driver&&db){try{const {data}=await db.auth.getSession();if(data.session)admin=await rpc('taxi_is_admin')}catch{}}$('customer').classList.toggle('hidden',driver);$('login').classList.toggle('hidden',!driver||admin);$('driver').classList.toggle('hidden',!driver||!admin);$('switch').textContent=driver?'고객 홈페이지':'기사님 관리';$('customerNav').classList.toggle('hidden',driver); await refresh()}
-$('loginform').onsubmit=async e=>{e.preventDefault();try{if(!db)throw Error('설정 필요');const {error}=await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});if(error)throw error;$('password').value='';await view();if(!admin){await db.auth.signOut();toast('기사님 권한이 없습니다.')}}catch(e){toast(e.message)}};
-async function logout(){await db.auth.signOut();await view()}
-async function config(open,phone){try{await rpc('taxi_config',{p_open:open,p_phone:phone.replace(/\D/g,'')});await refresh()}catch(e){toast(e.message)}}
-function setOpen(){config(!state.accepting,$('driverPhone').value)}function savePhone(){config(state.accepting,$('driverPhone').value)}
-async function decide(id,action){if(action==='취소'&&!confirm('예약을 취소할까요?'))return;try{const d=action==='확정'?+$('dur-'+id).value:null;toast(await rpc('taxi_decide',{p_id:id,p_action:action,p_duration:d}));await refresh()}catch(e){toast(e.message)}}
-$('form').onsubmit=async e=>{e.preventDefault();if(loading)return;if(!db||!state.accepting||!serviceOpen(selectedService)||!modeOpen(mode))return toast('현재 해당 예약은 접수할 수 없습니다.');if(mode==='later'&&!$('time').value)return toast('탑승 시간을 선택하세요.');loading=true;renderSlots();try{const {data:{session:bookingSession}}=await db.auth.getSession();const r=await rpc('taxi_request',{pickup:$('from').value+($('pickupdetail').value.trim()?' ('+$('pickupdetail').value.trim()+')':''),destination:$('to').value,customer:$('name').value,phone:$('phone').value.replace(/\D/g,''),people:parseInt($('people').value),starts:new Date(requestStart()).toISOString(),duration:60,p_mode:mode,p_service:selectedService});if(!bookingSession) { try {localStorage.setItem(key,JSON.stringify([r,...receipts()].slice(0,30)))} catch {} }toast('예약 신청 완료 · 기사님 확인 대기');$('mine').scrollIntoView({behavior:'smooth'})}catch(e){toast(e.message);if(/마감|중복|중단/.test(e.message)){$('slotmsg').innerHTML='예약이 어렵습니다. <button type="button" onclick="callDriver()">전화 문의</button>';$('slotmsg').classList.remove('hidden')}}finally{loading=false;await refresh()}};
-let affiliateLast=0,affiliateLoading=false,affiliateEpoch=0;
-renderServices();setMode('now');if(cfg.url&&cfg.key&&window.supabase){db=window.supabase.createClient(cfg.url,cfg.key);refresh();setInterval(()=>{if(!document.hidden&&!loading)refresh()},15000)}else{$('setup').textContent='설정 전 상태입니다. config.js에 Supabase 프로젝트 URL과 공개 키를 입력하면 예약 기능이 활성화됩니다.';$('setup').classList.remove('hidden');renderSlots()}
 
-let memberSession=null;
-async function memberLogin(){if(!db)return toast('로그인 설정이 필요합니다.');try{const {error}=await db.auth.signInWithOAuth({provider:'kakao',options:{redirectTo:'https://joonj3043-alt.github.io/taxi/',scopes:'profile_nickname'}});if(error)throw error}catch(e){toast(e.message)}}
-async function memberLogout(){try{const {error}=await db.auth.signOut({scope:'local'});if(error)throw error;$('name').value='';$('phone').value='';$('mine').textContent='';await view()}catch(e){toast(e.message)}}
-function renderMember(session){memberSession=session;const logged=!!session;$('memberLogin').classList.toggle('hidden',logged);$('memberLogout').classList.toggle('hidden',!logged);const nickname=session?.user?.user_metadata?.user_name||session?.user?.user_metadata?.name||session?.user?.user_metadata?.preferred_username;$('memberStatus').textContent=logged?(nickname?nickname+'님 · 로그인 중':'회원 로그인 중'):'회원가입 없이 예약할 수 있습니다.';$('memberHelp').textContent=logged?'로그인 상태에서 신청한 예약은 다른 기기에서도 확인할 수 있습니다. 이름과 연락처는 직접 입력해 주세요.':'비회원 예약은 이 브라우저에서 확인할 수 있습니다. 카카오 로그인은 선택 사항입니다.';}
-if(db){db.auth.onAuthStateChange((event,session)=>{const changed=memberSession?.user?.id!==session?.user?.id;renderMember(session);if(changed){$('mine').textContent='';$('name').value='';$('phone').value='';}if(event==='SIGNED_OUT'||changed){admin=false;$('driver').classList.add('hidden');setTimeout(()=>view(),0)}});}
+function serviceName(k) {
+  return serviceInfo[k]?.[0] || k;
+}
 
-async function loadAffiliateStats(force=false){if(!db||!driver||!admin||affiliateLoading||(!force&&Date.now()-affiliateLast<30000))return;affiliateLoading=true;affiliateLast=Date.now();const epoch=affiliateEpoch,el=$('affiliateStats');try{const {data:{session}}=await db.auth.getSession();if(!session)return;const {data,error}=await db.functions.invoke('taxi-affiliate',{body:{action:'stats'},headers:{Authorization:'Bearer '+session.access_token}});if(error||!data||typeof data.received!=='number')throw Error('조회 실패');if(epoch!==affiliateEpoch||!driver||!admin)return;const fmtWon=n=>Number(n).toLocaleString('ko-KR')+'원';el.innerHTML=`<div class="driver-services"><div class="driver-service"><b>상담 접수</b><strong>${Number(data.received)}건</strong></div><div class="driver-service"><b>가입 완료</b><strong>${Number(data.completed)}건</strong></div><div class="driver-service"><b>지급 예정</b><strong>${fmtWon(data.pending_reward)}</strong></div><div class="driver-service"><b>지급 완료</b><strong>${fmtWon(data.paid_reward)}</strong></div></div>`;}catch{if(epoch===affiliateEpoch&&driver&&admin)el.textContent='제휴 실적을 불러오지 못했습니다. 잠시 후 새로고침해 주세요.';}finally{affiliateLoading=false;}}
+function requestStart() {
+  return mode === "now"
+    ? Date.now()
+    : Date.parse(
+        $("day").value + "T" +
+        $("time").value + ":00+09:00"
+      );
+}
+
+function renderSlots() {
+  const s = requestStart();
+
+  const invalid =
+    !Number.isFinite(s) ||
+    (mode === "later" &&
+      s <= Date.now() + 15 * 60000);
+
+  $("slotmsg").classList.toggle(
+    "hidden", !invalid
+  );
+
+  $("slotmsg").textContent =
+    "이용 가능한 날짜와 시간을 선택해 주세요.";
+
+  $("submit").disabled =
+    !db || !admin || loading || invalid;
+}
+
+function updateTimes() {
+  const old = $("time").value;
+
+  $("time").replaceChildren();
+
+  for (let m = 0; m < 1440; m += 10) {
+    const t =
+      String(Math.floor(m / 60)).padStart(2, "0") +
+      ":" +
+      String(m % 60).padStart(2, "0");
+
+    const value = Date.parse(
+      $("day").value + "T" + t + ":00+09:00"
+    );
+
+    if (value > Date.now() + 15 * 60000) {
+      $("time").add(new Option(t, t));
+    }
+  }
+
+  if ([...$("time").options].some(
+    o => o.value === old
+  )) {
+    $("time").value = old;
+  }
+
+  renderSlots();
+}
+
+function setMode(v) {
+  mode = v === "later" ? "later" : "now";
+
+  $("nowMode").setAttribute(
+    "aria-pressed", mode === "now"
+  );
+
+  $("laterMode").setAttribute(
+    "aria-pressed", mode === "later"
+  );
+
+  $("laterFields").classList.toggle(
+    "hidden", mode === "now"
+  );
+
+  $("day").required = mode === "later";
+  $("time").required = mode === "later";
+
+  $("modeHelp").textContent =
+    mode === "now"
+      ? "즉시 예약 테스트 · 응답 기한 2분"
+      : "시간 예약 테스트 · 응답 기한 15분";
+
+  $("submit").textContent =
+    mode === "now"
+      ? "바로 예약 신청"
+      : "시간 예약 신청";
+
+  if (mode === "later") {
+    updateTimes();
+  } else {
+    renderSlots();
+  }
+}
+
+function renderServices() {
+  const keys = Object.keys(serviceInfo);
+
+  $("serviceCards").innerHTML = keys.map(k => `
+    <button
+      type="button"
+      aria-pressed="${k === selectedService}"
+      onclick="selectService('${k}',true)">
+      <span>${serviceInfo[k][1]}</span>
+      ${serviceInfo[k][0]}
+      <small>예약 문의</small>
+    </button>
+  `).join("");
+
+  $("service").innerHTML = keys.map(k => `
+    <option value="${k}">
+      ${serviceInfo[k][0]}
+    </option>
+  `).join("");
+
+  $("service").value = selectedService;
+  $("service").disabled = false;
+
+  $("serviceHelp").textContent =
+    "테스트 예약입니다. 실제 운행은 접수되지 않습니다.";
+
+  const old = $("people").value;
+  const cargo = cargoServices.has(selectedService);
+
+  $("peopleLabel").textContent =
+    cargo ? "동승 인원" : "탑승 인원";
+
+  $("people").innerHTML =
+    (cargo
+      ? '<option value="0">동승 없음</option>'
+      : "") +
+    [1, 2, 3, 4, 5].map(n =>
+      `<option value="${n}">${n}명</option>`
+    ).join("");
+
+  if ([...$("people").options].some(
+    o => o.value === old
+  )) {
+    $("people").value = old;
+  }
+
+  $("nowMode").disabled = false;
+  $("laterMode").disabled = false;
+}
+
+function selectService(k, scroll = false) {
+  if (!serviceInfo[k]) return;
+
+  selectedService = k;
+
+  renderServices();
+  renderSlots();
+
+  if (scroll) {
+    $("booking").scrollIntoView({
+      behavior: "smooth"
+    });
+  }
+}
+
+function callDriver() {
+  toast("테스트 환경에서는 전화 연결하지 않습니다.");
+}
+
+async function checkAdmin() {
+  admin = false;
+
+  if (!db) return false;
+
+  const { data, error } =
+    await db.auth.getSession();
+
+  if (error) throw error;
+
+  session = data.session;
+
+  if (!session) return false;
+
+  const result = await db
+    .from("taxi_test_admins")
+    .select("uid")
+    .eq("uid", session.user.id)
+    .maybeSingle();
+
+  if (result.error) throw result.error;
+
+  admin = !!result.data;
+
+  return admin;
+}
+
+function renderMember() {
+  $("memberLogin").classList.toggle(
+    "hidden", admin
+  );
+
+  $("memberLogout").classList.toggle(
+    "hidden", !admin
+  );
+
+  $("memberStatus").textContent = admin
+    ? "테스트 관리자 인증 완료"
+    : "테스트 관리자 로그인이 필요합니다.";
+
+  $("memberHelp").textContent =
+    "현재는 관리자만 테스트 예약을 신청할 수 있습니다.";
+
+  $("closed").classList.add("hidden");
+
+  $("setup").textContent = admin
+    ? "테스트 서버 연결 완료 · 알림톡 발송 없음"
+    : "테스트 전용 · 기사님 관리에서 로그인하세요.";
+
+  $("setup").classList.remove("hidden");
+
+  renderSlots();
+}
+
+async function view() {
+  try {
+    await checkAdmin();
+  } catch (error) {
+    admin = false;
+    toast(error.message);
+  }
+
+  $("customer").classList.toggle(
+    "hidden", driver
+  );
+
+  $("login").classList.toggle(
+    "hidden", !driver || admin
+  );
+
+  $("driver").classList.toggle(
+    "hidden", !driver || !admin
+  );
+
+  $("customerNav").classList.toggle(
+    "hidden", driver
+  );
+
+  $("switch").textContent =
+    driver ? "고객 홈페이지" : "기사님 관리";
+
+  renderMember();
+
+  if (driver && admin) {
+    $("onoff").textContent =
+      "테스트 운영 설정 · 준비 중";
+
+    $("onoff").disabled = true;
+    $("driverPhone").disabled = true;
+
+    $("driverServices").textContent =
+      "서비스 운영 설정은 다음 단계에서 연결합니다.";
+
+    $("driverModes").textContent =
+      "예약 방식 운영 설정은 준비 중입니다.";
+
+    $("affiliateStats").textContent =
+      "테스트 환경에서는 제휴 기능을 연결하지 않습니다.";
+
+    await loadBookings();
+  }
+}
+
+async function toggleView() {
+  driver = !driver;
+  await view();
+}
+
+async function memberLogin() {
+  driver = true;
+  await view();
+}
+
+async function logout() {
+  if (db) {
+    const { error } = await db.auth.signOut({
+      scope: "local"
+    });
+
+    if (error) {
+      toast(error.message);
+      return;
+    }
+  }
+
+  session = null;
+  admin = false;
+
+  $("mine").textContent = "";
+  $("pending").textContent = "";
+  $("history").textContent = "";
+
+  await view();
+}
+
+async function memberLogout() {
+  await logout();
+}
+
+$("loginform").onsubmit = async e => {
+  e.preventDefault();
+
+  if (!db) {
+    return toast("서버 연결을 기다려 주세요.");
+  }
+
+  try {
+    const { error } =
+      await db.auth.signInWithPassword({
+        email: $("email").value.trim(),
+        password: $("password").value
+      });
+
+    if (error) throw error;
+
+    $("password").value = "";
+
+    if (!(await checkAdmin())) {
+      await logout();
+      throw Error("테스트 관리자 권한이 없습니다.");
+    }
+
+    toast("테스트 관리자 로그인 성공");
+
+    await view();
+
+  } catch (error) {
+    toast(error.message);
+  }
+};
+
+function card(r) {
+  const pickupMap =
+    r.pickup_lat != null &&
+    r.pickup_lng != null
+      ? `<a target="_blank"
+          rel="noopener noreferrer"
+          href="https://map.kakao.com/link/map/출발지,${Number(r.pickup_lat)},${Number(r.pickup_lng)}">
+          출발지 지도
+        </a>`
+      : "";
+
+  const destinationMap =
+    r.destination_lat != null &&
+    r.destination_lng != null
+      ? `<a target="_blank"
+          rel="noopener noreferrer"
+          href="https://map.kakao.com/link/map/목적지,${Number(r.destination_lat)},${Number(r.destination_lng)}">
+          목적지 지도
+        </a>`
+      : "";
+
+  const expired =
+    r.status === "대기" &&
+    Date.parse(r.deadline) <= Date.now();
+
+  return `
+    <div class="item">
+      <span class="pill">
+        ${expired ? "응답 기한 경과" : esc(r.status)}
+      </span>
+      <p>${esc(serviceName(r.service))}</p>
+      <p><b>출발지:</b> ${esc(r.pickup)}</p>
+      <p>${esc(r.pickup_detail)}</p>
+      <p>${pickupMap}</p>
+      <p><b>목적지:</b> ${esc(r.destination)}</p>
+      <p>${destinationMap}</p>
+      <p>${esc(r.customer)} · ${esc(r.phone)}</p>
+      <p>탑승 인원: ${esc(r.people)}명</p>
+      <p>${r.mode === "now" ? "즉시 예약" : "시간 예약"}</p>
+      <p>${fmt(r.starts)}</p>
+      <p>예상 이용 시간: ${esc(r.duration)}분</p>
+      <p>응답 기한: ${fmt(r.deadline)}</p>
+    </div>
+  `;
+}
+
+async function loadBookings() {
+  if (!db || !admin || !driver) return;
+
+  const { data, error } = await db
+    .from("taxi_test_bookings")
+    .select(
+      "id,pickup,pickup_detail,destination," +
+      "customer,phone,people,starts,duration," +
+      "mode,service,status,deadline," +
+      "pickup_lat,pickup_lng," +
+      "destination_lat,destination_lng"
+    )
+    .order("created", { ascending: false })
+    .limit(100);
+
+  if (!driver || !admin) return;
+
+  if (error) {
+    $("pending").textContent =
+      "테스트 예약 조회 실패: " + error.message;
+
+    $("history").textContent = "";
+    return;
+  }
+
+  const rows = data || [];
+
+  $("pending").innerHTML = rows
+    .filter(r =>
+      r.status === "대기" &&
+      Date.parse(r.deadline) > Date.now()
+    )
+    .map(card).join("") ||
+    "신규 요청이 없습니다.";
+
+  $("history").innerHTML = rows
+    .filter(r =>
+      r.status !== "대기" ||
+      Date.parse(r.deadline) <= Date.now()
+    )
+    .map(card).join("") ||
+    "처리 내역이 없습니다.";
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+
+  if (loading) return;
+
+  if (!db || !admin) {
+    return toast("테스트 관리자 로그인이 필요합니다.");
+  }
+
+  const pickup = window.previewCoords;
+  const destination = window.destinationCoords;
+
+  if (!pickup ||
+      !Number.isFinite(pickup.lat) ||
+      !Number.isFinite(pickup.lng)) {
+    return toast("지도 또는 검색으로 출발지를 지정하세요.");
+  }
+
+  if (!destination ||
+      !Number.isFinite(destination.lat) ||
+      !Number.isFinite(destination.lng)) {
+    return toast("목적지를 검색한 후 결과를 선택하세요.");
+  }
+
+  const starts = requestStart();
+
+  if (!Number.isFinite(starts) ||
+      (mode === "later" &&
+        starts <= Date.now() + 15 * 60000)) {
+    return toast("예약 시간을 확인해 주세요.");
+  }
+
+  loading = true;
+  renderSlots();
+
+  try {
+    if (!(await checkAdmin())) {
+      throw Error("테스트 관리자 인증이 필요합니다.");
+    }
+
+    const body = {
+      pickup: $("from").value.trim(),
+      pickup_detail: $("pickupdetail").value.trim(),
+      destination: $("to").value.trim(),
+      customer: $("name").value.trim(),
+      phone: $("phone").value.replace(/\D/g, ""),
+      people: Number($("people").value),
+      starts: new Date(starts).toISOString(),
+      duration: 60,
+      mode: mode,
+      service: selectedService,
+      pickup_lat: pickup.lat,
+      pickup_lng: pickup.lng,
+      destination_lat: destination.lat,
+      destination_lng: destination.lng
+    };
+
+    const { data, error } =
+      await db.functions.invoke(
+        "taxi-test-request",
+        {
+          body,
+          headers: {
+            Authorization:
+              "Bearer " + session.access_token
+          }
+        }
+      );
+
+    if (error) {
+      let detail = null;
+
+      try {
+        detail = await error.context.json();
+      } catch {}
+
+      throw Error(
+        detail?.message || error.message
+      );
+    }
+
+    if (!data?.success ||
+        data.environment !== "test") {
+      throw Error(
+        data?.message || "테스트 예약 접수 실패"
+      );
+    }
+
+    $("mine").innerHTML = `
+      <div class="item">
+        <span class="pill">대기</span>
+        <p><b>테스트 예약 접수 완료</b></p>
+        <p>${esc(body.pickup)}</p>
+        <p>→ ${esc(body.destination)}</p>
+        <p>출발지 좌표:
+          ${pickup.lat.toFixed(6)},
+          ${pickup.lng.toFixed(6)}
+        </p>
+        <p>목적지 좌표:
+          ${destination.lat.toFixed(6)},
+          ${destination.lng.toFixed(6)}
+        </p>
+        <p>예약 번호: ${esc(data.booking.id)}</p>
+        <p>응답 기한: ${fmt(data.booking.deadline)}</p>
+        <p>알림톡 발송 없음</p>
+      </div>
+    `;
+
+    toast("테스트 예약 접수 완료");
+
+    $("mine").scrollIntoView({
+      behavior: "smooth"
+    });
+
+  } catch (error) {
+    toast(error.message);
+
+  } finally {
+    loading = false;
+    renderSlots();
+  }
+};
+
+function setOpen() {
+  toast("테스트 운영 설정은 준비 중입니다.");
+}
+
+function savePhone() {
+  toast("전화번호 저장은 아직 연결하지 않았습니다.");
+}
+
+function toggleService() {
+  toast("서비스 운영 설정은 준비 중입니다.");
+}
+
+function decide() {
+  toast("예약 확정 및 거절은 다음 단계에서 연결합니다.");
+}
+
+function loadAffiliateStats() {
+  toast("테스트 환경에서는 제휴 기능을 사용하지 않습니다.");
+}
+
+async function refresh() {
+  renderSlots();
+
+  if (driver && admin) {
+    await loadBookings();
+  }
+}
+
+async function init() {
+  $("day").min = dateStr(new Date());
+
+  $("day").max = dateStr(
+    new Date(Date.now() + 30 * 86400000)
+  );
+
+  $("day").value = dateStr(new Date());
+
+  document.querySelector("header b").textContent =
+    cfg.brand || "춘천콜밴용달";
+
+  renderServices();
+  setMode("now");
+
+  $("service").onchange = () =>
+    selectService($("service").value);
+
+  $("day").onchange = updateTimes;
+  $("time").onchange = renderSlots;
+
+  $("setup").textContent =
+    "테스트 서버 연결 중…";
+
+  $("setup").classList.remove("hidden");
+
+  try {
+    if (cfg.environment !== "test" ||
+        cfg.bookingFunction !== "taxi-test-request" ||
+        cfg.notificationsEnabled !== false) {
+      throw Error("테스트 환경 설정을 확인하세요.");
+    }
+
+    const script = document.createElement("script");
+
+    script.src =
+      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
+
+    await new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () =>
+        reject(Error("Supabase SDK 연결 실패"));
+
+      document.head.append(script);
+    });
+
+    db = window.supabase.createClient(
+      cfg.url,
+      cfg.key,
+      {
+        auth: {
+          storageKey: "taxi-test-auth-v1",
+          persistSession: false,
+          autoRefreshToken: true,
+          detectSessionInUrl: false
+        }
+      }
+    );
+
+    await view();
+
+    setInterval(() => {
+      if (!document.hidden && !loading) {
+        refresh().catch(() => {});
+      }
+    }, 15000);
+
+  } catch (error) {
+    db = null;
+    admin = false;
+
+    $("setup").textContent =
+      "테스트 서버 연결 실패: " + error.message;
+
+    renderSlots();
+  }
+}
+
+init();
