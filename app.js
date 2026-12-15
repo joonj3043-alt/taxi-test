@@ -12,10 +12,13 @@ let loading = false;
 let deciding = false;
 let session = null;
 let selectedService = "airport";
-
 let currentBooking = null;
 let resultChecking = false;
 let refreshing = false;
+let settings = null;
+let serviceSettings = {};
+let configBusy = false;
+let configEpoch = 0;
 
 const serviceInfo = {
   airport: ["공항 픽업·샌딩", "✈"],
@@ -93,8 +96,243 @@ function toast(message) {
 }
 
 function serviceName(k) {
-  if (k === "general") return "일반 예약";
-  return serviceInfo[k]?.[0] || k;
+  const names = {
+    general: "일반 예약",
+    hospital: "병원 이동",
+    regular: "정기 운행"
+  };
+
+  return serviceInfo[k]?.[0] || names[k] || k;
+}
+
+function bookingBlock() {
+  if (!settings) {
+    return "영업 설정을 확인 중입니다.";
+  }
+
+  if (!settings.is_open) {
+    return "현재 온라인 예약 접수가 중단되었습니다.";
+  }
+
+  if (!(mode === "now"
+    ? settings.allow_now
+    : settings.allow_later)) {
+    return "현재 선택한 예약 방식은 접수할 수 없습니다.";
+  }
+
+  if (serviceSettings[selectedService] !== true) {
+    return "현재 선택한 서비스는 접수할 수 없습니다.";
+  }
+
+  return "";
+}
+
+async function invokeTest(name, body) {
+  const { data: authData, error: authError } =
+    await db.auth.getSession();
+
+  if (authError || !authData.session) {
+    throw Error("로그인이 필요합니다.");
+  }
+
+  const { data, error } =
+    await db.functions.invoke(name, {
+      body,
+      headers: {
+        Authorization:
+          "Bearer " + authData.session.access_token
+      }
+    });
+
+  if (error) {
+    let detail = null;
+
+    try {
+      detail = await error.context.json();
+    } catch {}
+
+    throw Error(detail?.message || error.message);
+  }
+
+  if (!data?.success ||
+      data.environment !== "test") {
+    throw Error(
+      data?.message || "테스트 서버 응답을 확인할 수 없습니다."
+    );
+  }
+
+  return data;
+}
+
+async function configRequest(body = { action: "get" }) {
+  if (!db || !admin || configBusy) return false;
+
+  const epoch = configEpoch;
+
+  configBusy = true;
+  renderConfig();
+  renderSlots();
+
+  try {
+    const data = await invokeTest(
+      "taxi-test-config",
+      body
+    );
+
+    if (
+      !data.settings ||
+      !Array.isArray(data.services) ||
+      !["is_open", "allow_now", "allow_later"].every(
+        k => typeof data.settings[k] === "boolean"
+      )
+    ) {
+      throw Error("영업 설정 응답이 올바르지 않습니다.");
+    }
+
+    if (epoch !== configEpoch || !admin) {
+      return false;
+    }
+
+    settings = data.settings;
+
+    serviceSettings = Object.fromEntries(
+      data.services.map(s => [
+        s.service,
+        s.enabled === true
+      ])
+    );
+
+    if (body.action === "set_phone" ||
+        body.action === "get") {
+      if (document.activeElement !== $("driverPhone") ||
+          body.action === "set_phone") {
+        $("driverPhone").value =
+          settings.driver_phone || "";
+      }
+    }
+
+    if (body.action !== "get") {
+      toast("테스트 영업 설정 저장 완료");
+    }
+
+    return true;
+
+  } catch (error) {
+    if (epoch === configEpoch) {
+      settings = null;
+      serviceSettings = {};
+
+      toast(
+        "영업 설정 처리 실패: " + error.message
+      );
+    }
+
+    return false;
+
+  } finally {
+    configBusy = false;
+
+    renderConfig();
+    renderServices();
+    renderMember();
+  }
+}
+
+function configButton(label, enabled, handler) {
+  return `
+    <button
+      type="button"
+      ${configBusy || !settings ? "disabled" : ""}
+      onclick="${handler}"
+      aria-pressed="${enabled}"
+      style="
+        width:100%;
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        padding:13px;
+        margin:5px 0;
+        border:1px solid #e2e8f0;
+        border-radius:9px;
+        background:white;
+        color:#0f172a;
+      ">
+      <span>${esc(label)}</span>
+
+      <span style="
+        min-width:48px;
+        padding:5px 10px;
+        border-radius:20px;
+        font-weight:bold;
+        background:${enabled ? "#16a34a" : "#94a3b8"};
+        color:white;
+      ">
+        ${enabled ? "ON" : "OFF"}
+      </span>
+    </button>
+  `;
+}
+
+function renderConfig() {
+  if (!driver || !admin) return;
+
+  $("onoff").disabled =
+    configBusy || !settings;
+
+  $("driverPhone").disabled =
+    configBusy || !settings;
+
+  if (!settings) {
+    $("onoff").textContent =
+      configBusy
+        ? "영업 설정 확인 중…"
+        : "영업 설정 연결 실패";
+
+    $("driverModes").textContent =
+      "영업 설정을 불러오고 있습니다.";
+
+    $("driverServices").textContent =
+      "서비스 설정을 불러오고 있습니다.";
+
+    return;
+  }
+
+  $("onoff").textContent = settings.is_open
+    ? "전체 영업 ON · 예약 접수 중"
+    : "전체 영업 OFF · 예약 접수 중단";
+
+  $("onoff").style.background =
+    settings.is_open ? "#16a34a" : "#dc2626";
+
+  $("onoff").style.color = "white";
+
+  $("driverModes").innerHTML =
+    configButton(
+      "즉시 예약",
+      settings.allow_now,
+      "toggleMode('now')"
+    ) +
+    configButton(
+      "시간 예약",
+      settings.allow_later,
+      "toggleMode('later')"
+    );
+
+  const keys = [
+    ...Object.keys(serviceInfo),
+    "general",
+    "hospital",
+    "regular"
+  ];
+
+  $("driverServices").innerHTML =
+    keys.map(k =>
+      configButton(
+        serviceName(k),
+        serviceSettings[k] === true,
+        `toggleService('${k}')`
+      )
+    ).join("");
 }
 
 function requestStart() {
@@ -111,22 +349,39 @@ function renderSlots() {
 
   const invalid =
     !Number.isFinite(s) ||
-    (mode === "later" &&
-      s <= Date.now() + 15 * 60000);
+    (
+      mode === "later" &&
+      s <= Date.now() + 15 * 60000
+    );
 
   const waiting =
     currentBooking?.status === "대기";
 
+  const blocked = admin
+    ? bookingBlock()
+    : "";
+
+  const message = blocked ||
+    (
+      invalid
+        ? "이용 가능한 날짜와 시간을 선택해 주세요."
+        : ""
+    );
+
   $("slotmsg").classList.toggle(
-    "hidden", !invalid
+    "hidden", !message
   );
 
-  $("slotmsg").textContent =
-    "이용 가능한 날짜와 시간을 선택해 주세요.";
+  $("slotmsg").textContent = message;
 
   $("submit").disabled =
-    !db || !admin || loading ||
-    invalid || waiting;
+    !db ||
+    !admin ||
+    loading ||
+    invalid ||
+    waiting ||
+    configBusy ||
+    !!blocked;
 }
 
 function updateTimes() {
@@ -159,7 +414,17 @@ function updateTimes() {
 }
 
 function setMode(v) {
-  mode = v === "later" ? "later" : "now";
+  const next = v === "later" ? "later" : "now";
+
+  if (settings && !(
+    next === "now"
+      ? settings.allow_now
+      : settings.allow_later
+  )) {
+    return toast("현재 이용할 수 없는 예약 방식입니다.");
+  }
+
+  mode = next;
 
   $("nowMode").setAttribute(
     "aria-pressed", mode === "now"
@@ -194,7 +459,13 @@ function setMode(v) {
 }
 
 function renderServices() {
-  const keys = Object.keys(serviceInfo);
+  const keys = Object.keys(serviceInfo).filter(
+    k => !settings || serviceSettings[k] === true
+  );
+
+  if (!keys.includes(selectedService)) {
+    selectedService = keys[0] || "";
+  }
 
   $("serviceCards").innerHTML = keys.map(k => `
     <button
@@ -205,7 +476,7 @@ function renderServices() {
       ${serviceInfo[k][0]}
       <small>예약 문의</small>
     </button>
-  `).join("");
+  `).join("") || "현재 이용 가능한 서비스가 없습니다.";
 
   $("service").innerHTML = keys.map(k => `
     <option value="${k}">
@@ -214,7 +485,10 @@ function renderServices() {
   `).join("");
 
   $("service").value = selectedService;
-  $("service").disabled = false;
+
+  $("service").disabled =
+    keys.length === 0 ||
+    !!(settings && !settings.is_open);
 
   $("serviceHelp").textContent =
     "테스트 예약입니다. 실제 운행은 접수되지 않습니다.";
@@ -226,9 +500,11 @@ function renderServices() {
     cargo ? "동승 인원" : "탑승 인원";
 
   $("people").innerHTML =
-    (cargo
-      ? '<option value="0">동승 없음</option>'
-      : "") +
+    (
+      cargo
+        ? '<option value="0">동승 없음</option>'
+        : ""
+    ) +
     [1, 2, 3, 4, 5].map(n =>
       `<option value="${n}">${n}명</option>`
     ).join("");
@@ -239,12 +515,41 @@ function renderServices() {
     $("people").value = old;
   }
 
-  $("nowMode").disabled = false;
-  $("laterMode").disabled = false;
+  $("nowMode").disabled = !!(
+    settings &&
+    (!settings.is_open || !settings.allow_now)
+  );
+
+  $("laterMode").disabled = !!(
+    settings &&
+    (!settings.is_open || !settings.allow_later)
+  );
+
+  if (settings) {
+    if (
+      mode === "now" &&
+      !settings.allow_now &&
+      settings.allow_later
+    ) {
+      setMode("later");
+    } else if (
+      mode === "later" &&
+      !settings.allow_later &&
+      settings.allow_now
+    ) {
+      setMode("now");
+    }
+  }
+
+  renderSlots();
 }
 
 function selectService(k, scroll = false) {
   if (!serviceInfo[k]) return;
+
+  if (settings && serviceSettings[k] !== true) {
+    return toast("현재 이용할 수 없는 서비스입니다.");
+  }
 
   selectedService = k;
 
@@ -305,10 +610,20 @@ function renderMember() {
   $("memberHelp").textContent =
     "현재는 관리자만 테스트 예약을 신청할 수 있습니다.";
 
-  $("closed").classList.add("hidden");
+  $("closed").classList.toggle(
+    "hidden",
+    !settings || settings.is_open
+  );
+
+  if (settings && !settings.is_open) {
+    $("closed").textContent =
+      "현재 온라인 예약 접수가 중단되었습니다.";
+  }
 
   $("setup").textContent = admin
-    ? "테스트 서버 연결 완료 · 알림톡 발송 없음"
+    ? settings
+      ? "테스트 서버 연결 완료 · 알림톡 발송 없음"
+      : "테스트 영업 설정 확인 중"
     : "테스트 전용 · 기사님 관리에서 로그인하세요.";
 
   $("setup").classList.remove("hidden");
@@ -402,6 +717,7 @@ function renderCustomerResult() {
         <p>
           기사님이 예약 요청을 수락했습니다.
         </p>
+
         <p>
           테스트 예약이므로 실제 차량은 배차되지 않습니다.
         </p>
@@ -520,44 +836,15 @@ async function checkBookingResult() {
   resultChecking = true;
 
   try {
-    const { data: authData, error: authError } =
-      await db.auth.getSession();
-
-    if (authError || !authData.session) {
-      throw Error("로그인 상태를 확인해 주세요.");
-    }
-
-    const { data, error } =
-      await db.functions.invoke(
-        "taxi-test-result",
-        {
-          body: {
-            id: target.id,
-            token: target.token
-          },
-          headers: {
-            Authorization:
-              "Bearer " +
-              authData.session.access_token
-          }
-        }
-      );
-
-    if (error) {
-      let detail = null;
-
-      try {
-        detail = await error.context.json();
-      } catch {}
-
-      throw Error(
-        detail?.message || error.message
-      );
-    }
+    const data = await invokeTest(
+      "taxi-test-result",
+      {
+        id: target.id,
+        token: target.token
+      }
+    );
 
     if (
-      !data?.success ||
-      data.environment !== "test" ||
       data.booking?.id !== target.id ||
       !Object.prototype.hasOwnProperty.call(
         resultMessages,
@@ -606,7 +893,10 @@ async function checkBookingResult() {
         target.connectionMessage;
     }
 
-    console.warn("테스트 예약 조회 실패", error.message);
+    console.warn(
+      "테스트 예약 조회 실패",
+      error.message
+    );
 
   } finally {
     resultChecking = false;
@@ -640,35 +930,38 @@ async function view() {
   $("switch").textContent =
     driver ? "고객 홈페이지" : "기사님 관리";
 
+  if (!admin) {
+    settings = null;
+    serviceSettings = {};
+  }
+
   renderMember();
+  renderServices();
+
+  if (admin) {
+    await configRequest();
+  }
 
   if (driver && admin) {
-    $("onoff").textContent =
-      "테스트 운영 설정 · 준비 중";
-
-    $("onoff").disabled = true;
-    $("driverPhone").disabled = true;
-
-    $("driverServices").textContent =
-      "서비스 운영 설정은 다음 단계에서 연결합니다.";
-
-    $("driverModes").textContent =
-      "예약 방식 운영 설정은 준비 중입니다.";
-
     $("affiliateStats").textContent =
       "테스트 환경에서는 제휴 기능을 연결하지 않습니다.";
+
+    renderConfig();
 
     await loadBookings();
   }
 
   if (!driver && admin && currentBooking) {
     renderCustomerResult();
+
     await checkBookingResult();
   }
 }
 
 async function toggleView() {
-  if (deciding || loading) return;
+  if (deciding || loading || configBusy) {
+    return;
+  }
 
   driver = !driver;
 
@@ -676,12 +969,15 @@ async function toggleView() {
 }
 
 async function memberLogin() {
+  if (configBusy) return;
+
   driver = true;
+
   await view();
 }
 
 async function logout() {
-  if (deciding || loading) {
+  if (deciding || loading || configBusy) {
     return toast("처리가 완료될 때까지 기다려 주세요.");
   }
 
@@ -696,10 +992,15 @@ async function logout() {
     }
   }
 
+  configEpoch++;
+
   session = null;
   admin = false;
   currentBooking = null;
+  settings = null;
+  serviceSettings = {};
 
+  $("driverPhone").value = "";
   $("mine").textContent = "";
   $("pending").textContent = "";
   $("history").textContent = "";
@@ -731,6 +1032,7 @@ $("loginform").onsubmit = async e => {
 
     if (!(await checkAdmin())) {
       await logout();
+
       throw Error("테스트 관리자 권한이 없습니다.");
     }
 
@@ -826,6 +1128,7 @@ function card(r) {
   return `
     <div class="item">
       <span class="pill">${esc(status)}</span>
+
       <p><b>${esc(serviceName(r.service))}</b></p>
 
       <p><b>출발지:</b> ${esc(r.pickup)}</p>
@@ -875,6 +1178,7 @@ async function loadBookings() {
       "테스트 예약 조회 실패: " + error.message;
 
     $("history").textContent = "";
+
     return;
   }
 
@@ -898,7 +1202,10 @@ async function loadBookings() {
 }
 
 async function decide(id, action) {
-  if (!db || !admin || !driver || deciding) return;
+  if (!db || !admin || !driver ||
+      deciding || configBusy) {
+    return;
+  }
 
   if (!uuidPattern.test(id) ||
       !["확정", "거절"].includes(action)) {
@@ -920,41 +1227,21 @@ async function decide(id, action) {
       throw Error("관리자 인증이 필요합니다.");
     }
 
-    const { data, error } =
-      await db.functions.invoke(
-        "taxi-test-decide",
-        {
-          body: {
-            id,
-            action
-          },
-          headers: {
-            Authorization:
-              "Bearer " + session.access_token
-          }
-        }
-      );
-
-    if (error) {
-      let detail = null;
-
-      try {
-        detail = await error.context.json();
-      } catch {}
-
-      throw Error(
-        detail?.message || error.message
-      );
-    }
+    const data = await invokeTest(
+      "taxi-test-decide",
+      {
+        id,
+        action
+      }
+    );
 
     if (
-      !data?.success ||
-      data.environment !== "test" ||
       data.booking?.id !== id ||
       data.booking?.status !== action
     ) {
       throw Error(
-        data?.message || "예약 처리 결과를 확인할 수 없습니다."
+        data?.message ||
+        "예약 처리 결과를 확인할 수 없습니다."
       );
     }
 
@@ -989,6 +1276,12 @@ $("form").onsubmit = async e => {
     return toast("테스트 관리자 로그인이 필요합니다.");
   }
 
+  if (bookingBlock() || configBusy) {
+    return toast(
+      bookingBlock() || "설정 확인 중입니다."
+    );
+  }
+
   const pickup = window.previewCoords;
   const destination = window.destinationCoords;
 
@@ -1007,8 +1300,10 @@ $("form").onsubmit = async e => {
   const starts = requestStart();
 
   if (!Number.isFinite(starts) ||
-      (mode === "later" &&
-        starts <= Date.now() + 15 * 60000)) {
+      (
+        mode === "later" &&
+        starts <= Date.now() + 15 * 60000
+      )) {
     return toast("예약 시간을 확인해 주세요.");
   }
 
@@ -1024,7 +1319,25 @@ $("form").onsubmit = async e => {
     );
   }
 
+  const body = {
+    pickup: $("from").value.trim(),
+    pickup_detail: $("pickupdetail").value.trim(),
+    destination: $("to").value.trim(),
+    customer,
+    phone,
+    people: Number($("people").value),
+    starts: new Date(starts).toISOString(),
+    duration: 60,
+    mode,
+    service: selectedService,
+    pickup_lat: pickup.lat,
+    pickup_lng: pickup.lng,
+    destination_lat: destination.lat,
+    destination_lng: destination.lng
+  };
+
   loading = true;
+
   renderSlots();
 
   try {
@@ -1032,59 +1345,18 @@ $("form").onsubmit = async e => {
       throw Error("테스트 관리자 인증이 필요합니다.");
     }
 
-    const body = {
-      pickup: $("from").value.trim(),
-      pickup_detail: $("pickupdetail").value.trim(),
-      destination: $("to").value.trim(),
-      customer,
-      phone,
-      people: Number($("people").value),
-      starts: new Date(starts).toISOString(),
-      duration: 60,
-      mode: mode,
-      service: selectedService,
-      pickup_lat: pickup.lat,
-      pickup_lng: pickup.lng,
-      destination_lat: destination.lat,
-      destination_lng: destination.lng
-    };
-
-    const { data, error } =
-      await db.functions.invoke(
-        "taxi-test-request",
-        {
-          body,
-          headers: {
-            Authorization:
-              "Bearer " + session.access_token
-          }
-        }
-      );
-
-    if (error) {
-      let detail = null;
-
-      try {
-        detail = await error.context.json();
-      } catch {}
-
-      throw Error(
-        detail?.message || error.message
-      );
-    }
-
-    if (!data?.success ||
-        data.environment !== "test") {
-      throw Error(
-        data?.message || "테스트 예약 접수 실패"
-      );
-    }
+    const data = await invokeTest(
+      "taxi-test-request",
+      body
+    );
 
     if (
       !uuidPattern.test(data.booking?.id || "") ||
       !uuidPattern.test(data.booking?.token || "") ||
       data.booking?.status !== "대기" ||
-      !Number.isFinite(Date.parse(data.booking?.deadline))
+      !Number.isFinite(
+        Date.parse(data.booking?.deadline)
+      )
     ) {
       throw Error(
         "예약 접수 후 확인 정보를 받지 못했습니다. 기사님 관리에서 접수 내역을 확인하세요."
@@ -1113,6 +1385,7 @@ $("form").onsubmit = async e => {
 
   } finally {
     loading = false;
+
     renderSlots();
   }
 
@@ -1122,27 +1395,101 @@ $("form").onsubmit = async e => {
 };
 
 function setOpen() {
-  toast("테스트 운영 설정은 준비 중입니다.");
+  if (
+    driver &&
+    admin &&
+    settings &&
+    !configBusy &&
+    !deciding &&
+    !loading
+  ) {
+    return configRequest({
+      action: "set_open",
+      enabled: !settings.is_open
+    });
+  }
 }
 
 function savePhone() {
-  toast("전화번호 저장은 아직 연결하지 않았습니다.");
+  if (
+    driver &&
+    admin &&
+    settings &&
+    !configBusy &&
+    !deciding &&
+    !loading
+  ) {
+    return configRequest({
+      action: "set_phone",
+      phone: $("driverPhone").value
+    });
+  }
 }
 
-function toggleService() {
-  toast("서비스 운영 설정은 준비 중입니다.");
+function toggleService(service) {
+  if (
+    driver &&
+    admin &&
+    settings &&
+    !configBusy &&
+    !deciding &&
+    !loading &&
+    Object.prototype.hasOwnProperty.call(
+      serviceSettings,
+      service
+    )
+  ) {
+    return configRequest({
+      action: "set_service",
+      service,
+      enabled: !serviceSettings[service]
+    });
+  }
+}
+
+function toggleMode(v) {
+  if (
+    driver &&
+    admin &&
+    settings &&
+    !configBusy &&
+    !deciding &&
+    !loading &&
+    ["now", "later"].includes(v)
+  ) {
+    return configRequest({
+      action: "set_mode",
+      mode: v,
+      enabled: !(
+        v === "now"
+          ? settings.allow_now
+          : settings.allow_later
+      )
+    });
+  }
 }
 
 function loadAffiliateStats() {
   toast("테스트 환경에서는 제휴 기능을 사용하지 않습니다.");
 }
 
-async function refresh() {
-  if (deciding || loading || refreshing) return;
+async function refresh(manual = false) {
+  if (
+    deciding ||
+    loading ||
+    refreshing ||
+    configBusy
+  ) {
+    return;
+  }
 
   refreshing = true;
 
   try {
+    if (admin && (!driver || manual || !settings)) {
+      await configRequest();
+    }
+
     renderSlots();
 
     if (currentBooking?.status === "대기") {
@@ -1171,6 +1518,7 @@ async function init() {
     cfg.brand || "춘천콜밴용달";
 
   renderServices();
+
   setMode("now");
 
   $("service").onchange = () =>
@@ -1179,25 +1527,34 @@ async function init() {
   $("day").onchange = updateTimes;
   $("time").onchange = renderSlots;
 
+  document.querySelectorAll(
+    'button[onclick="refresh()"]'
+  ).forEach(b => {
+    b.onclick = () => refresh(true);
+  });
+
   $("setup").textContent =
     "테스트 서버 연결 중…";
 
   $("setup").classList.remove("hidden");
 
   try {
-    if (cfg.environment !== "test" ||
-        cfg.bookingFunction !== "taxi-test-request" ||
-        cfg.notificationsEnabled !== false) {
+    if (
+      cfg.environment !== "test" ||
+      cfg.bookingFunction !== "taxi-test-request" ||
+      cfg.notificationsEnabled !== false
+    ) {
       throw Error("테스트 환경 설정을 확인하세요.");
     }
 
     const script = document.createElement("script");
 
     script.src =
-      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
+      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4";
 
     await new Promise((resolve, reject) => {
       script.onload = resolve;
+
       script.onerror = () =>
         reject(Error("Supabase SDK 연결 실패"));
 
@@ -1229,7 +1586,8 @@ async function init() {
       if (
         !document.hidden &&
         !loading &&
-        !deciding
+        !deciding &&
+        !configBusy
       ) {
         refresh().catch(() => {});
       }
@@ -1240,7 +1598,8 @@ async function init() {
       () => {
         if (!document.hidden) {
           updateCountdown();
-          refresh().catch(() => {});
+
+          refresh(true).catch(() => {});
         }
       }
     );
@@ -1248,6 +1607,8 @@ async function init() {
   } catch (error) {
     db = null;
     admin = false;
+    settings = null;
+    serviceSettings = {};
 
     $("setup").textContent =
       "테스트 서버 연결 실패: " + error.message;
