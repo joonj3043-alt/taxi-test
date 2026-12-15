@@ -903,13 +903,18 @@ async function checkBookingResult() {
   }
 }
 
-async function view() {
+const viewKey = 'taxi-test-view-v1';
+async function view(restore = false) {
   try {
     await checkAdmin();
   } catch (error) {
     admin = false;
     toast(error.message);
   }
+
+  if (restore) driver = !!admin && sessionStorage.getItem(viewKey) === session.user.id;
+  if (driver && admin) sessionStorage.setItem(viewKey, session.user.id);
+  else sessionStorage.removeItem(viewKey);
 
   $("customer").classList.toggle(
     "hidden", driver
@@ -1567,14 +1572,26 @@ async function init() {
       {
         auth: {
           storageKey: "taxi-test-auth-v1",
-          persistSession: false,
+          persistSession: true,
+          storage: window.sessionStorage,
           autoRefreshToken: true,
           detectSessionInUrl: false
         }
       }
     );
 
-    await view();
+    await view(true);
+    db.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        sessionStorage.removeItem(viewKey);
+        if (admin) {
+          admin = false;
+          $("driver").classList.add("hidden");
+          $("pending").textContent = $("history").textContent = "";
+          setTimeout(() => { if (session) location.reload(); }, 0);
+        }
+      }
+    });
 
     setInterval(() => {
       if (!document.hidden) {
