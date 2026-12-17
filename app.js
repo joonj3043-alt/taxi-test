@@ -336,30 +336,32 @@ function renderConfig() {
 }
 
 let slotResult=null, slotRun=0;
-const cancellable=new Map();
+const confirmedStarts=new Map();
+const durations=new Set([30,60,90,120,180,360]);
+const tripDuration=()=>Number($("tripDuration").value);
 function slotReady(){
-  return slotResult?.day===$("day").value&&slotResult.state==="ready";
+  return slotResult?.day===$("day").value&&slotResult.duration===tripDuration()&&slotResult.state==="ready";
 }
 async function loadSlotAvailability(){
-  const day=$("day").value, run=++slotRun, selected=$("time").value;
-  const prior=slotResult?.day===day ? slotResult.blocked : null;
-  slotResult={day,state:"loading",blocked:prior}; renderSlots();
+  const day=$("day").value, duration=tripDuration(), run=++slotRun, selected=$("time").value;
+  const prior=slotResult?.day===day&&slotResult.duration===duration ? slotResult.blocked : null;
+  slotResult={day,duration,state:"loading",blocked:prior}; renderSlots();
   if(!db||mode!=="later"||!/^\d{4}-\d{2}-\d{2}$/.test(day)){
-    slotResult={day,state:"error"}; updateTimes(false); return;
+    slotResult={day,duration,state:"error"}; updateTimes(false); return;
   }
   let timer;
   try{
     const {data,error}=await Promise.race([
-      db.functions.invoke("taxi-test-availability",{body:{day}}),
+      db.functions.invoke("taxi-test-availability",{body:{day,duration}}),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),8000)})
     ]);
-    if(run!==slotRun||mode!=="later"||$("day").value!==day)return;
-    if(error||data?.success!==true||data.environment!=="test"||data.duration!==60||
+    if(run!==slotRun||mode!=="later"||$("day").value!==day||tripDuration()!==duration)return;
+    if(error||data?.success!==true||data.environment!=="test"||data.duration!==duration||
         !Array.isArray(data.blocked_starts)||!data.blocked_starts.every(t=>typeof t==="string"&&/^(?:[01]\d|2[0-3]):[0-5]0$/.test(t))) throw Error("invalid");
-    slotResult={day,state:"ready",blocked:new Set(data.blocked_starts)};
+    slotResult={day,duration,state:"ready",blocked:new Set(data.blocked_starts)};
   }catch{
-    if(run!==slotRun||mode!=="later"||$("day").value!==day)return;
-    slotResult={day,state:"error"};
+    if(run!==slotRun||mode!=="later"||$("day").value!==day||tripDuration()!==duration)return;
+    slotResult={day,duration,state:"error"};
   }finally{clearTimeout(timer);}
   updateTimes(false,selected);
 }
@@ -1114,6 +1116,7 @@ function card(r) {
     r.status === "대기" && !expired;
 
   const futureConfirmed=r.status==="확정"&&Date.parse(r.starts)>Date.now();
+  const startedConfirmed=r.status==="확정"&&Date.parse(r.starts)<=Date.now();
   const status =
     expired ? "응답 기한 경과" : r.status;
 
@@ -1164,7 +1167,7 @@ function card(r) {
         예약 거절
       </button>
     </div>
-  ` : (futureConfirmed && validId ? `<button type="button" data-decision ${deciding ? "disabled" : ""} onclick="decide('${r.id}','취소')">예약 취소</button>` : "");
+  ` : (futureConfirmed && validId ? `<button type="button" data-decision ${deciding ? "disabled" : ""} onclick="decide('${r.id}','취소')">예약 취소</button>` : (startedConfirmed && validId ? `<button type="button" data-decision ${deciding ? "disabled" : ""} onclick="decide('${r.id}','완료')">운행 완료</button>` : ""));
 
   return `
     <div class="item">
@@ -1198,7 +1201,7 @@ function card(r) {
 }
 
 async function loadBookings() {
-  cancellable.clear();
+  confirmedStarts.clear();
   if (!db || !admin || !driver) return;
 
   const { data, error } = await db
@@ -1225,7 +1228,7 @@ async function loadBookings() {
   }
 
   const rows = data || [];
-  for(const r of rows)if(r.status==="확정"&&Date.parse(r.starts)>Date.now())cancellable.set(r.id,Date.parse(r.starts));
+  for(const r of rows)if(r.status==="확정"&&Number.isFinite(Date.parse(r.starts)))confirmedStarts.set(r.id,Date.parse(r.starts));
 
   $("pending").innerHTML = rows
     .filter(r =>
@@ -1251,11 +1254,12 @@ async function decide(id, action) {
   }
 
   if (!uuidPattern.test(id) ||
-      !["확정", "거절", "취소"].includes(action)) {
+      !["확정", "거절", "취소", "완료"].includes(action)) {
     return toast("잘못된 처리 요청입니다.");
   }
 
-  if(action==="취소"&&!(cancellable.get(id)>Date.now())) return toast("이용 시간이 지나지 않은 확정 예약만 취소할 수 있습니다.");
+  if(action==="취소"&&!(confirmedStarts.get(id)>Date.now())) return toast("이용 시간이 지나지 않은 확정 예약만 취소할 수 있습니다.");
+  if(action==="완료"&&!(confirmedStarts.get(id)<=Date.now())) return toast("시작한 확정 운행만 완료할 수 있습니다.");
   const confirmText=action==="취소" ? "확정된 예약을 취소하시겠습니까? 취소하면 해당 시간을 다시 사용할 수 있습니다." : `이 예약을 ${action}하시겠습니까?`;
   if (!confirm(confirmText)) {
     return;
@@ -1342,6 +1346,7 @@ $("form").onsubmit = async e => {
     return toast("목적지를 검색한 후 결과를 선택하세요.");
   }
 
+  if(!durations.has(tripDuration())) return toast("예상 운행 시간을 선택하세요.");
   const starts = requestStart();
 
   if (!Number.isFinite(starts) ||
@@ -1375,7 +1380,7 @@ $("form").onsubmit = async e => {
     phone,
     people: Number($("people").value),
     starts: new Date(starts).toISOString(),
-    duration: 60,
+    duration: tripDuration(),
     mode,
     service: selectedService,
     pickup_lat: pickup.lat,
@@ -1575,6 +1580,7 @@ async function init() {
 
   $("day").onchange = () => updateTimes();
   $("time").onchange = renderSlots;
+  $("tripDuration").onchange=()=>mode==="later"?updateTimes():renderSlots();
 
   document.querySelectorAll(
     'button[onclick="refresh()"]'
