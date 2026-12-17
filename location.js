@@ -16,6 +16,7 @@
   let toSearchSeq = 0;
   let selected = false;
   let manual = false;
+  let pickupLabel = null;
   let gpsAccuracy = null;
 
   window.previewCoords = null;
@@ -61,6 +62,12 @@
     } else {
       marker.setPosition(p);
       marker.setMap(map);
+    }
+
+    if (pickupLabel) {
+      el("from").value = pickupLabel;
+      status(positionMessage());
+      return;
     }
 
     el("from").value =
@@ -110,12 +117,14 @@
     accuracyCircle.setMap(map);
   }
 
-  function point(lat, lng, accuracy = null) {
+  function point(lat, lng, accuracy = null, label = null) {
     if (!Number.isFinite(lat) ||
         !Number.isFinite(lng)) return;
 
     selected = true;
     manual = false;
+    ++seq;
+    pickupLabel = label;
 
     clearAccuracy();
 
@@ -132,7 +141,7 @@
       resolve();
     } else {
       el("from").value =
-        lat.toFixed(6) + ", " + lng.toFixed(6);
+        pickupLabel || (lat.toFixed(6) + ", " + lng.toFixed(6));
 
       status(positionMessage());
     }
@@ -194,6 +203,7 @@
 
     selected = false;
     manual = true;
+    pickupLabel = null;
 
     window.previewCoords = null;
 
@@ -290,7 +300,7 @@
             gpsSeq++;
             fromSearchSeq++;
 
-            point(lat, lng);
+            point(lat, lng, null, label);
           } else {
             toSearchSeq++;
 
@@ -369,6 +379,7 @@
 
             selected = true;
             manual = false;
+            pickupLabel = null;
 
             window.previewCoords = null;
 
@@ -404,7 +415,7 @@
         );
 
         if (c) {
-          point(c.lat, c.lng, gpsAccuracy);
+          point(c.lat, c.lng, gpsAccuracy, pickupLabel);
         }
 
       } catch (error) {
