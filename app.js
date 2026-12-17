@@ -335,6 +335,35 @@ function renderConfig() {
     ).join("");
 }
 
+let slotResult=null, slotRun=0;
+const cancellable=new Map();
+function slotReady(){
+  return slotResult?.day===$("day").value&&slotResult.state==="ready";
+}
+async function loadSlotAvailability(){
+  const day=$("day").value, run=++slotRun, selected=$("time").value;
+  const prior=slotResult?.day===day ? slotResult.blocked : null;
+  slotResult={day,state:"loading",blocked:prior}; renderSlots();
+  if(!db||mode!=="later"||!/^\d{4}-\d{2}-\d{2}$/.test(day)){
+    slotResult={day,state:"error"}; updateTimes(false); return;
+  }
+  let timer;
+  try{
+    const {data,error}=await Promise.race([
+      db.functions.invoke("taxi-test-availability",{body:{day}}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),8000)})
+    ]);
+    if(run!==slotRun||mode!=="later"||$("day").value!==day)return;
+    if(error||data?.success!==true||data.environment!=="test"||data.duration!==60||
+        !Array.isArray(data.blocked_starts)||!data.blocked_starts.every(t=>typeof t==="string"&&/^(?:[01]\d|2[0-3]):[0-5]0$/.test(t))) throw Error("invalid");
+    slotResult={day,state:"ready",blocked:new Set(data.blocked_starts)};
+  }catch{
+    if(run!==slotRun||mode!=="later"||$("day").value!==day)return;
+    slotResult={day,state:"error"};
+  }finally{clearTimeout(timer);}
+  updateTimes(false,selected);
+}
+
 function requestStart() {
   return mode === "now"
     ? Date.now()
@@ -361,7 +390,10 @@ function renderSlots() {
     ? bookingBlock()
     : "";
 
-  const message = blocked ||
+  const availabilityMessage=mode!=="later"||slotReady() ? "" :
+    slotResult?.state==="error" ? "예약 가능 시간을 확인하지 못했습니다. 날짜를 다시 선택해 주세요." : "예약 가능 시간을 확인하는 중입니다.";
+  $("time").disabled=mode==="later"&&!slotReady();
+  const message = blocked || availabilityMessage ||
     (
       invalid
         ? "이용 가능한 날짜와 시간을 선택해 주세요."
@@ -381,11 +413,12 @@ function renderSlots() {
     invalid ||
     waiting ||
     configBusy ||
-    !!blocked;
+    !!blocked || (mode==="later"&&!slotReady());
 }
 
-function updateTimes() {
-  const old = $("time").value;
+function updateTimes(fetch=true, prior=$("time").value) {
+  if(fetch&&mode==="later"){void loadSlotAvailability();return;}
+  const old=prior;
 
   $("time").replaceChildren();
 
@@ -399,7 +432,7 @@ function updateTimes() {
       $("day").value + "T" + t + ":00+09:00"
     );
 
-    if (value > Date.now() + 15 * 60000) {
+    if (slotReady() && !slotResult.blocked.has(t) && value > Date.now() + 15 * 60000) {
       $("time").add(new Option(t, t));
     }
   }
@@ -424,6 +457,7 @@ function setMode(v) {
     return toast("현재 이용할 수 없는 예약 방식입니다.");
   }
 
+  if(next!==mode){++slotRun;slotResult=null;}
   mode = next;
 
   $("nowMode").setAttribute(
@@ -775,7 +809,7 @@ function renderCustomerResult() {
         테스트 전용 · 알림톡 발송 없음
       </p>
 
-      ${r.status === "대기" ? `
+      ${["대기","확정"].includes(r.status) ? `
         <button
           type="button"
           onclick="checkBookingResult()"
@@ -786,7 +820,8 @@ function renderCustomerResult() {
           ">
           예약 결과 새로고침
         </button>
-      ` : `
+      ` : ""}
+      ${r.status !== "대기" ? `
         <button
           type="button"
           onclick="newBooking()"
@@ -797,7 +832,7 @@ function renderCustomerResult() {
           ">
           새로운 예약 신청
         </button>
-      `}
+      ` : ""}
     </div>
   `;
 
@@ -825,7 +860,7 @@ async function checkBookingResult() {
     !db ||
     !admin ||
     !currentBooking ||
-    currentBooking.status !== "대기" ||
+    !["대기","확정"].includes(currentBooking.status) ||
     resultChecking
   ) {
     return;
@@ -1078,6 +1113,7 @@ function card(r) {
   const active =
     r.status === "대기" && !expired;
 
+  const futureConfirmed=r.status==="확정"&&Date.parse(r.starts)>Date.now();
   const status =
     expired ? "응답 기한 경과" : r.status;
 
@@ -1128,7 +1164,7 @@ function card(r) {
         예약 거절
       </button>
     </div>
-  ` : "";
+  ` : (futureConfirmed && validId ? `<button type="button" data-decision ${deciding ? "disabled" : ""} onclick="decide('${r.id}','취소')">예약 취소</button>` : "");
 
   return `
     <div class="item">
@@ -1162,6 +1198,7 @@ function card(r) {
 }
 
 async function loadBookings() {
+  cancellable.clear();
   if (!db || !admin || !driver) return;
 
   const { data, error } = await db
@@ -1188,6 +1225,7 @@ async function loadBookings() {
   }
 
   const rows = data || [];
+  for(const r of rows)if(r.status==="확정"&&Date.parse(r.starts)>Date.now())cancellable.set(r.id,Date.parse(r.starts));
 
   $("pending").innerHTML = rows
     .filter(r =>
@@ -1213,11 +1251,13 @@ async function decide(id, action) {
   }
 
   if (!uuidPattern.test(id) ||
-      !["확정", "거절"].includes(action)) {
+      !["확정", "거절", "취소"].includes(action)) {
     return toast("잘못된 처리 요청입니다.");
   }
 
-  if (!confirm(`이 예약을 ${action}하시겠습니까?`)) {
+  if(action==="취소"&&!(cancellable.get(id)>Date.now())) return toast("이용 시간이 지나지 않은 확정 예약만 취소할 수 있습니다.");
+  const confirmText=action==="취소" ? "확정된 예약을 취소하시겠습니까? 취소하면 해당 시간을 다시 사용할 수 있습니다." : `이 예약을 ${action}하시겠습니까?`;
+  if (!confirm(confirmText)) {
     return;
   }
 
@@ -1312,6 +1352,9 @@ $("form").onsubmit = async e => {
     return toast("예약 시간을 확인해 주세요.");
   }
 
+  if(mode==="later"&&(!slotReady()||slotResult.blocked.has($("time").value))){
+    void loadSlotAvailability();return toast("예약 가능 시간을 다시 확인해 주세요.");
+  }
   const customer = $("name").value.trim();
   const phone = $("phone").value.replace(/\D/g, "");
 
@@ -1495,9 +1538,10 @@ async function refresh(manual = false) {
       await configRequest();
     }
 
+    if (!driver && mode==="later") void loadSlotAvailability();
     renderSlots();
 
-    if (currentBooking?.status === "대기") {
+    if (["대기","확정"].includes(currentBooking?.status)) {
       await checkBookingResult();
     }
 
@@ -1529,7 +1573,7 @@ async function init() {
   $("service").onchange = () =>
     selectService($("service").value);
 
-  $("day").onchange = updateTimes;
+  $("day").onchange = () => updateTimes();
   $("time").onchange = renderSlots;
 
   document.querySelectorAll(
@@ -1581,6 +1625,7 @@ async function init() {
     );
 
     await view(true);
+    if(mode==="later")void loadSlotAvailability();
     db.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
         sessionStorage.removeItem(viewKey);
